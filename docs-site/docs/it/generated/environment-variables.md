@@ -3,7 +3,7 @@
 # Variabili di Ambiente
 
 !!! info "Generato automaticamente dalla codebase"
-    Estratto automaticamente da `.env.example` (**32** parametri configurabili). Esegui `npm run docs:sync` dopo aver modificato `.env.example`.
+    Estratto automaticamente da `.env.example` (**33** parametri configurabili). Esegui `npm run docs:sync` dopo aver modificato `.env.example`.
 
 ## Core Control Plane
 
@@ -11,6 +11,7 @@
 |---|---|---|
 | `APP_URL` | `http://localhost:3000` | Public base URL where CronForge is reachable (used for OIDC/agent install commands) |
 | `PORT` | `3000` | HTTP server port (default 3000) |
+| `CRONFORGE_SEED_LOCALE` | `it` | Language of the demo jobs and sample runs written on first start into an empty database: "it" (default) or "en". Existing data is never rewritten. The job templates in the editor follow the UI language instead. |
 | `CRONFORGE_ROLE` | `all` | Split control-plane process role ("all" \| "api" \| "scheduler" \| "worker") |
 | `CRONFORGE_NODE_ID` | `(unset)` | Optional stable node identifier for multi-instance HA clusters |
 | `RESULT_DEFAULT_TTL_SEC` | `604800` | Default TTL (seconds) for versioned async run results (cronforge.result.v1) before EXPIRED state (default 7 days) |

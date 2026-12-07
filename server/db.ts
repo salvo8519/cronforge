@@ -20,19 +20,9 @@ import {
 import { MigrationEngine } from './migrations.js';
 import { PostgresPersistenceAdapter } from './pgAdapter.js';
 import { createDualEngineRepository, type DbRepository } from './repository.js';
+import { buildSeedJobs, resolveSeedLocale, SEED_JOB_IDS, SEED_TEXT } from './seedCatalog.js';
 
-/** Deterministic RFC 4122 UUID v4 identifiers for the default cross-industry business automation library. */
-export const SEED_JOB_IDS = {
-  healthCheck: '11111111-1111-4111-8111-111111111101',
-  nightlyBackup: '11111111-1111-4111-8111-111111111102',
-  logCleanup: '11111111-1111-4111-8111-111111111103',
-  dataQuality: '11111111-1111-4111-8111-111111111104',
-  kpiReport: '11111111-1111-4111-8111-111111111105',
-  apiSync: '11111111-1111-4111-8111-111111111106',
-  sftpPartnerSync: '11111111-1111-4111-8111-111111111107',
-  weeklyEmailReport: '11111111-1111-4111-8111-111111111108',
-  erpBatchSync: '11111111-1111-4111-8111-111111111109',
-} as const;
+export { SEED_JOB_IDS } from './seedCatalog.js';
 
 export interface DatabaseAdapter {
   dialect: 'sqlite' | 'postgres';
@@ -263,6 +253,8 @@ export class ControlPlaneDb {
 
   private seedDefaults(): void {
     const now = new Date().toISOString();
+    const seedLocale = resolveSeedLocale(process.env.CRONFORGE_SEED_LOCALE);
+    const seedText = SEED_TEXT[seedLocale];
 
     // 1. Roles
     const roleCount = (this.db.prepare('SELECT COUNT(*) as c FROM roles').get() as { c: number }).c;
@@ -414,7 +406,7 @@ export class ControlPlaneDb {
           '/tmp/cronforge-exports',
           '/mnt/exports',
           'rw',
-          'Directory staging approvata per archivi temporanei, zip ed export report.',
+          seedText.mountDescription,
           now
         );
     }
@@ -422,454 +414,7 @@ export class ControlPlaneDb {
     // 5. Seed cross-industry business automation library (UUID v4 IDs, covering ~80% of common corporate automations)
     const jobCount = (this.db.prepare('SELECT COUNT(*) as c FROM jobs').get() as { c: number }).c;
     if (jobCount === 0) {
-      interface SeedJobDef {
-        id: string;
-        name: string;
-        slug: string;
-        description: string;
-        tags: string[];
-        runtime: string;
-        status: 'ACTIVE' | 'PAUSED';
-        cronExpression: string;
-        timezone: string;
-        timeoutSeconds: number;
-        maxRetries: number;
-        retryBackoffSec: number;
-        concurrencyPolicy: 'FORBID_OVERLAP' | 'ALLOW' | 'REPLACE';
-        misfirePolicy: MisfirePolicy;
-        misfireGraceSec: number;
-        holidayCalendar: HolidayCalendarId;
-        blackoutWindows: BlackoutWindow[];
-        expectedExitCode: number;
-        secretKeys: string[];
-        allowedMountIds?: string[];
-        scriptBody: string;
-      }
-
-      const seedJobs: SeedJobDef[] = [
-        {
-          id: SEED_JOB_IDS.healthCheck,
-          name: 'Controllo Salute Servizi e Risorse',
-          slug: 'controllo-salute-servizi-risorse',
-          description:
-            'Verifica spazio disco, memoria, uptime e disponibilità dei runtime aziendali con segnalazione automatica in caso di soglie critiche.',
-          tags: ['monitoring', 'infrastruttura', 'salute'],
-          runtime: 'bash',
-          status: 'ACTIVE',
-          cronExpression: '*/15 * * * *',
-          timezone: 'Europe/Rome',
-          timeoutSeconds: 30,
-          maxRetries: 1,
-          retryBackoffSec: 5,
-          concurrencyPolicy: 'FORBID_OVERLAP',
-          misfirePolicy: 'SKIP',
-          misfireGraceSec: 60,
-          holidayCalendar: 'none',
-          blackoutWindows: [],
-          expectedExitCode: 0,
-          secretKeys: ['APP_ENV', 'MONITOR_API_SECRET'],
-          scriptBody: `#!/usr/bin/env bash
-set -euo pipefail
-
-DISK_WARN_PCT="\${DISK_WARN_PCT:-85}"
-echo "[Monitor] Avvio controllo salute servizi e risorse..."
-echo "Ambiente: \${APP_ENV:-production}"
-echo "Timestamp (UTC): $(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-echo "Sistema: $(uname -srm)"
-echo "--- Utilizzo Disco ---"
-df -h / | head -n 5
-USAGE_PCT=$(df -P / | awk 'NR==2 {gsub("%",""); print $5}')
-echo "Occupazione disco root: \${USAGE_PCT}% (soglia avviso: \${DISK_WARN_PCT}%)"
-if [[ "\${USAGE_PCT:-0}" -ge "\${DISK_WARN_PCT}" ]]; then
-  echo "[Monitor] ATTENZIONE: spazio disco oltre la soglia (\${USAGE_PCT}%)" >&2
-fi
-echo "--- Runtime Disponibili ---"
-echo "bash: $(bash --version | head -n 1)"
-echo "node: $(node -v 2>/dev/null || echo 'n/d')"
-echo "python3: $(python3 --version 2>/dev/null || echo 'n/d')"
-if [[ -n "\${MONITOR_API_SECRET:-}" ]]; then
-  echo "Token monitoraggio caricato dal Vault (oscurato nei log): \${MONITOR_API_SECRET}"
-fi
-echo "[Monitor] Controllo completato con successo."`,
-        },
-        {
-          id: SEED_JOB_IDS.nightlyBackup,
-          name: 'Backup e Archiviazione Notturna Cartelle',
-          slug: 'backup-archiviazione-notturna',
-          description:
-            'Comprime le cartelle di lavoro/export in archivi datati .tar.gz con verifica integrità SHA-256 e rotazione automatica delle copie più vecchie.',
-          tags: ['backup', 'continuita', 'archivio'],
-          runtime: 'bash',
-          status: 'ACTIVE',
-          cronExpression: '0 2 * * *',
-          timezone: 'Europe/Rome',
-          timeoutSeconds: 120,
-          maxRetries: 2,
-          retryBackoffSec: 15,
-          concurrencyPolicy: 'FORBID_OVERLAP',
-          misfirePolicy: 'RUN_ONCE',
-          misfireGraceSec: 300,
-          holidayCalendar: 'none',
-          blackoutWindows: [],
-          expectedExitCode: 0,
-          secretKeys: ['APP_ENV'],
-          scriptBody: `#!/usr/bin/env bash
-set -euo pipefail
-
-SOURCE_DIR="\${EXPORT_DIR:-/tmp/cronforge-exports}"
-ARCHIVE_DIR="\${SOURCE_DIR}/backups"
-KEEP_COPIES="\${BACKUP_KEEP_COPIES:-7}"
-STAMP=$(date -u +"%Y%m%d-%H%M%S")
-
-mkdir -p "\${SOURCE_DIR}" "\${ARCHIVE_DIR}"
-SNAPSHOT="\${ARCHIVE_DIR}/backup-\${STAMP}.tar.gz"
-
-echo "[Backup] Avvio archiviazione cartella: \${SOURCE_DIR}"
-printf "backup_ts=%s\\nenv=%s\\n" "\${STAMP}" "\${APP_ENV:-production}" > "\${SOURCE_DIR}/last-backup-manifest.txt"
-tar --exclude='backups' -czf "\${SNAPSHOT}" -C "\${SOURCE_DIR}" .
-CHECKSUM=$(sha256sum "\${SNAPSHOT}" | awk '{print $1}')
-SIZE_BYTES=$(wc -c < "\${SNAPSHOT}")
-echo "[Backup] Archivio creato: \${SNAPSHOT} (\${SIZE_BYTES} byte, sha256=\${CHECKSUM})"
-
-# Rotazione: mantiene solo le ultime N copie
-ls -1t "\${ARCHIVE_DIR}"/backup-*.tar.gz 2>/dev/null | tail -n +$((KEEP_COPIES + 1)) | xargs -r rm -f
-REMAINING=$(ls -1 "\${ARCHIVE_DIR}"/backup-*.tar.gz 2>/dev/null | wc -l)
-echo "[Backup] Rotazione completata: \${REMAINING} archivi conservati (retention=\${KEEP_COPIES})."`,
-        },
-        {
-          id: SEED_JOB_IDS.logCleanup,
-          name: 'Pulizia Log e File Temporanei Scaduti',
-          slug: 'pulizia-log-file-temporanei',
-          description:
-            'Rimuove file temporanei, export obsoleti e log più vecchi della soglia di retention configurata per prevenire la saturazione del disco.',
-          tags: ['manutenzione', 'cleanup', 'log'],
-          runtime: 'bash',
-          status: 'ACTIVE',
-          cronExpression: '30 3 * * 0',
-          timezone: 'Europe/Rome',
-          timeoutSeconds: 90,
-          maxRetries: 1,
-          retryBackoffSec: 10,
-          concurrencyPolicy: 'FORBID_OVERLAP',
-          misfirePolicy: 'SKIP',
-          misfireGraceSec: 300,
-          holidayCalendar: 'none',
-          blackoutWindows: [],
-          expectedExitCode: 0,
-          secretKeys: ['APP_ENV'],
-          scriptBody: `#!/usr/bin/env bash
-set -euo pipefail
-
-TARGET_DIR="\${CLEANUP_DIR:-/tmp/cronforge-exports}"
-RETENTION_DAYS="\${RETENTION_DAYS:-14}"
-mkdir -p "\${TARGET_DIR}"
-
-echo "[Cleanup] Scansione '\${TARGET_DIR}' per file più vecchi di \${RETENTION_DAYS} giorni..."
-BEFORE_COUNT=$(find "\${TARGET_DIR}" -maxdepth 2 -type f | wc -l)
-DELETED=$(find "\${TARGET_DIR}" -maxdepth 2 -type f -name "*.tmp" -o -name "*.log" -mtime "+\${RETENTION_DAYS}" | wc -l)
-find "\${TARGET_DIR}" -maxdepth 2 -type f \\( -name "*.tmp" -o -name "*.log" \\) -mtime "+\${RETENTION_DAYS}" -delete
-AFTER_COUNT=$(find "\${TARGET_DIR}" -maxdepth 2 -type f | wc -l)
-echo "[Cleanup] Completato: file iniziali=\${BEFORE_COUNT}, rimossi=\${DELETED}, residui=\${AFTER_COUNT}."`,
-        },
-        {
-          id: SEED_JOB_IDS.dataQuality,
-          name: 'Validazione e Controllo Qualità Dati (CSV/JSON)',
-          slug: 'validazione-controllo-qualita-dati',
-          description:
-            'Controlla flussi dati aziendali in ingresso (campi obbligatori, duplicati, importi anomali) e produce un report di conformità prima dell’import su ERP o BI.',
-          tags: ['dati', 'etl', 'qualita'],
-          runtime: 'python3',
-          status: 'ACTIVE',
-          cronExpression: '0 7 * * 1-5',
-          timezone: 'Europe/Rome',
-          timeoutSeconds: 60,
-          maxRetries: 1,
-          retryBackoffSec: 10,
-          concurrencyPolicy: 'FORBID_OVERLAP',
-          misfirePolicy: 'RUN_ONCE',
-          misfireGraceSec: 180,
-          holidayCalendar: 'IT',
-          blackoutWindows: [],
-          expectedExitCode: 0,
-          secretKeys: ['APP_ENV'],
-          scriptBody: `import csv, io, json, os, pathlib, datetime
-
-export_dir = pathlib.Path(os.environ.get("EXPORT_DIR", "/tmp/cronforge-exports"))
-input_file = export_dir / os.environ.get("INPUT_CSV", "incoming-orders.csv")
-
-if input_file.exists():
-    raw_csv = input_file.read_text(encoding="utf-8")
-    source_label = str(input_file)
-else:
-    source_label = "sample-dataset"
-    raw_csv = """record_id,customer_code,amount,currency
-DOC-1001,CUST-01,1250.00,EUR
-DOC-1002,CUST-02,840.50,EUR
-DOC-1003,CUST-03,3190.00,EUR
-DOC-1004,CUST-04,495.25,EUR"""
-
-rows = list(csv.DictReader(io.StringIO(raw_csv)))
-seen_ids = set()
-anomalies = []
-total_amount = 0.0
-
-for idx, row in enumerate(rows, start=1):
-    rid = (row.get("record_id") or "").strip()
-    cust = (row.get("customer_code") or "").strip()
-    if not rid or not cust:
-        anomalies.append({"row": idx, "issue": "missing_required_field"})
-    if rid in seen_ids:
-        anomalies.append({"row": idx, "issue": f"duplicate_id:{rid}"})
-    seen_ids.add(rid)
-    try:
-        val = float(row.get("amount", 0))
-        if val < 0:
-            anomalies.append({"row": idx, "issue": "negative_amount"})
-        total_amount += val
-    except ValueError:
-        anomalies.append({"row": idx, "issue": "invalid_amount"})
-
-summary = {
-    "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    "source": source_label,
-    "records_checked": len(rows),
-    "total_amount": round(total_amount, 2),
-    "anomalies_count": len(anomalies),
-    "status": "VALID" if not anomalies else "WARNING",
-}
-print(json.dumps(summary, indent=2))`,
-        },
-        {
-          id: SEED_JOB_IDS.kpiReport,
-          name: 'Report KPI e Riconciliazione Giornaliera',
-          slug: 'report-kpi-riconciliazione-giornaliera',
-          description:
-            'Aggrega i principali indicatori operativi e contabili della giornata lavorativa (volumi, scostamenti, SLA) salvando un riepilogo pronto per il management.',
-          tags: ['report', 'kpi', 'riconciliazione'],
-          runtime: 'node',
-          status: 'ACTIVE',
-          cronExpression: '30 8 * * 1-5',
-          timezone: 'Europe/Rome',
-          timeoutSeconds: 45,
-          maxRetries: 1,
-          retryBackoffSec: 10,
-          concurrencyPolicy: 'FORBID_OVERLAP',
-          misfirePolicy: 'RUN_ONCE',
-          misfireGraceSec: 180,
-          holidayCalendar: 'IT',
-          blackoutWindows: [],
-          expectedExitCode: 0,
-          secretKeys: ['APP_ENV'],
-          scriptBody: `import fs from 'node:fs';
-import path from 'node:path';
-
-const exportDir = process.env.EXPORT_DIR || '/tmp/cronforge-exports';
-fs.mkdirSync(exportDir, { recursive: true });
-
-const batches = [
-  { area: 'Ordini', expected: 142, processed: 142, amountEur: 48210.5 },
-  { area: 'Fatturazione', expected: 98, processed: 98, amountEur: 39150.0 },
-  { area: 'Spedizioni', expected: 135, processed: 134, amountEur: 12400.0 },
-];
-
-const totalExpected = batches.reduce((s, b) => s + b.expected, 0);
-const totalProcessed = batches.reduce((s, b) => s + b.processed, 0);
-const report = {
-  generatedAt: new Date().toISOString(),
-  env: process.env.APP_ENV || 'production',
-  completionRatePct: Number(((totalProcessed / totalExpected) * 100).toFixed(2)),
-  varianceItems: totalExpected - totalProcessed,
-  totalValueEur: Number(batches.reduce((s, b) => s + b.amountEur, 0).toFixed(2)),
-  breakdown: batches,
-};
-
-const outFile = path.join(exportDir, 'daily-kpi-report.json');
-fs.writeFileSync(outFile, JSON.stringify(report, null, 2), 'utf8');
-console.log('[KPI Report] Riepilogo salvato in:', outFile);
-console.log(JSON.stringify(report, null, 2));`,
-        },
-        {
-          id: SEED_JOB_IDS.apiSync,
-          name: 'Sincronizzazione API e Sistemi Esterni (ERP/CRM)',
-          slug: 'sincronizzazione-api-erp-crm',
-          description:
-            'Allinea periodicamente anagrafiche, ordini o stati tra gestionale interno e servizi REST esterni con chiave di idempotenza e retry automatico.',
-          tags: ['api', 'integrazioni', 'erp'],
-          runtime: 'node',
-          status: 'ACTIVE',
-          cronExpression: '*/30 * * * *',
-          timezone: 'Europe/Rome',
-          timeoutSeconds: 30,
-          maxRetries: 2,
-          retryBackoffSec: 15,
-          concurrencyPolicy: 'FORBID_OVERLAP',
-          misfirePolicy: 'SKIP',
-          misfireGraceSec: 120,
-          holidayCalendar: 'none',
-          blackoutWindows: [
-            { id: 'bw_weekend_sync', label: 'Weekend', type: 'weekdays', weekdays: [0, 6] },
-          ],
-          expectedExitCode: 0,
-          secretKeys: ['APP_ENV', 'BACKUP_BUCKET_TOKEN'],
-          scriptBody: `const targetUrl = process.env.TARGET_API_URL || '';
-const token = process.env.BACKUP_BUCKET_TOKEN || '';
-const syncWindow = new Date().toISOString();
-
-console.log('[API Sync] Avvio ciclo di sincronizzazione ERP/CRM:', syncWindow);
-if (!targetUrl) {
-  console.log(JSON.stringify({
-    mode: 'dry-validation',
-    note: 'Imposta TARGET_API_URL per eseguire la sincronizzazione live verso il gestionale.',
-    env: process.env.APP_ENV || 'production',
-    authConfigured: Boolean(token),
-    recordsQueued: 24,
-    status: 'READY',
-  }, null, 2));
-  process.exit(0);
-}
-
-const res = await fetch(targetUrl, {
-  method: 'POST',
-  headers: {
-    'Content-Type': 'application/json',
-    'Idempotency-Key': 'sync-' + syncWindow.slice(0, 16),
-    ...(token ? { Authorization: 'Bearer ' + token } : {}),
-  },
-  body: JSON.stringify({ syncedAt: syncWindow, source: 'cronforge' }),
-});
-
-if (!res.ok) {
-  console.error('[API Sync] Risposta HTTP non valida:', res.status);
-  process.exit(1);
-}
-console.log('[API Sync] Sincronizzazione completata con stato HTTP', res.status);`,
-        },
-        {
-          id: SEED_JOB_IDS.sftpPartnerSync,
-          name: 'Scambio File Partner via SFTP (Zero Script)',
-          slug: 'scambio-file-partner-sftp',
-          description:
-            'Trasferisce automaticamente i file della cartella approvata verso il server SFTP di banche, corrieri o fornitori, saltando festivi italiani e finestra notturna.',
-          tags: ['sftp', 'partner', 'edi'],
-          runtime: 'native_sftp',
-          status: 'PAUSED',
-          cronExpression: '0 */2 * * *',
-          timezone: 'Europe/Rome',
-          timeoutSeconds: 90,
-          maxRetries: 2,
-          retryBackoffSec: 30,
-          concurrencyPolicy: 'FORBID_OVERLAP',
-          misfirePolicy: 'RUN_ONCE',
-          misfireGraceSec: 180,
-          holidayCalendar: 'IT',
-          blackoutWindows: [
-            {
-              id: 'bw_night_maint',
-              label: 'Manutenzione notturna',
-              type: 'daily_window',
-              startTime: '01:00',
-              endTime: '04:00',
-            },
-          ],
-          expectedExitCode: 0,
-          secretKeys: ['SFTP_HOST', 'SFTP_USER', 'SFTP_PASSWORD'],
-          allowedMountIds: ['mnt_demo_exports'],
-          scriptBody: JSON.stringify(
-            {
-              operation: 'upload_dir',
-              host: '',
-              port: 22,
-              username: '',
-              hostEnvKey: 'SFTP_HOST',
-              userEnvKey: 'SFTP_USER',
-              passwordEnvKey: 'SFTP_PASSWORD',
-              privateKeyEnvKey: 'SFTP_PRIVATE_KEY',
-              localPath: '/tmp/cronforge-exports',
-              remotePath: '/incoming/partner',
-              filePattern: '*',
-              hostKeyFingerprint: '',
-            },
-            null,
-            2
-          ),
-        },
-        {
-          id: SEED_JOB_IDS.weeklyEmailReport,
-          name: 'Invio Report Settimanale via Email con Allegato Zip',
-          slug: 'invio-report-settimanale-email',
-          description:
-            'Impacchetta automaticamente i report prodotti in un archivio Zip e li invia via SMTP a direzione o amministrazione ogni lunedì mattina (esclusi i festivi).',
-          tags: ['email', 'report', 'amministrazione'],
-          runtime: 'native_email',
-          status: 'PAUSED',
-          cronExpression: '0 9 * * 1',
-          timezone: 'Europe/Rome',
-          timeoutSeconds: 60,
-          maxRetries: 2,
-          retryBackoffSec: 20,
-          concurrencyPolicy: 'FORBID_OVERLAP',
-          misfirePolicy: 'RUN_ONCE',
-          misfireGraceSec: 300,
-          holidayCalendar: 'IT',
-          blackoutWindows: [],
-          expectedExitCode: 0,
-          secretKeys: ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS'],
-          allowedMountIds: ['mnt_demo_exports'],
-          scriptBody: JSON.stringify(
-            {
-              operation: 'send_email',
-              to: 'amministrazione@azienda.example',
-              cc: '',
-              subject: 'Report settimanale automatico',
-              bodyText: 'In allegato l’archivio aggiornato dei report generati automaticamente.',
-              attachMode: 'zip_folder',
-              attachmentPath: '/tmp/cronforge-exports',
-              attachmentName: 'report_{date}.zip',
-              hostEnvKey: 'SMTP_HOST',
-              portEnvKey: 'SMTP_PORT',
-              userEnvKey: 'SMTP_USER',
-              passEnvKey: 'SMTP_PASS',
-              fromEnvKey: 'SMTP_FROM',
-            },
-            null,
-            2
-          ),
-        },
-        {
-          id: SEED_JOB_IDS.erpBatchSync,
-          name: 'Sync Contabile ERP e Quadratura Batch',
-          slug: 'sync-contabile-erp-quadratura-batch',
-          description:
-            'Pipeline batch multi-step: estrae le registrazioni giornaliere dall’ERP, verifica la quadratura IVA, genera il pacchetto archivio e valida il checksum SHA-256 con output live progressivo.',
-          tags: ['erp', 'contabilita', 'batch', 'live'],
-          runtime: 'bash',
-          status: 'ACTIVE',
-          cronExpression: '*/10 * * * *',
-          timezone: 'Europe/Rome',
-          timeoutSeconds: 90,
-          maxRetries: 1,
-          retryBackoffSec: 10,
-          concurrencyPolicy: 'FORBID_OVERLAP',
-          misfirePolicy: 'SKIP',
-          misfireGraceSec: 120,
-          holidayCalendar: 'IT',
-          blackoutWindows: [],
-          expectedExitCode: 0,
-          secretKeys: ['APP_ENV'],
-          scriptBody: `#!/usr/bin/env bash
-set -euo pipefail
-
-echo "[1/5] Connessione al modulo contabile ERP (ambiente: \${APP_ENV:-production})..."
-sleep 4
-echo "[2/5] Estrazione registrazioni prima nota e partitari (1.482 righe)..."
-sleep 5
-echo "[3/5] Validazione codici IVA, centri di costo e quadratura dare/avere..."
-sleep 5
-echo "[4/5] Generazione pacchetto esportazione consolidato e firma SHA-256..."
-sleep 5
-echo "[5/5] Verifica checksum completata — 0 anomalie rilevate. Sync ERP terminato con successo."`,
-        },
-      ];
+      const seedJobs = buildSeedJobs(seedLocale);
 
       const insertJob = this.db.prepare(`
         INSERT INTO jobs (
@@ -928,7 +473,7 @@ echo "[5/5] Verifica checksum completata — 0 anomalie rilevate. Sync ERP termi
           j.id,
           j.scriptBody,
           sha256Hex(j.scriptBody),
-          'Versione iniziale libreria aziendale',
+          seedText.initialVersionNote,
           now
         );
       }
@@ -948,10 +493,10 @@ echo "[5/5] Verifica checksum completata — 0 anomalie rilevate. Sync ERP termi
         .run(runOkEnd, 'SUCCESS', SEED_JOB_IDS.healthCheck);
       this.db
         .prepare('INSERT INTO job_run_logs (run_id, ts, stream, line) VALUES (?, ?, ?, ?)')
-        .run(runOkId, runOkStart, 'stdout', '[Monitor] Avvio controllo salute servizi e risorse...');
+        .run(runOkId, runOkStart, 'stdout', seedText.seedRuns.monitorStart);
       this.db
         .prepare('INSERT INTO job_run_logs (run_id, ts, stream, line) VALUES (?, ?, ?, ?)')
-        .run(runOkId, runOkEnd, 'stdout', '[Monitor] Controllo completato con successo.');
+        .run(runOkId, runOkEnd, 'stdout', seedText.seedRuns.monitorDone);
 
       const runFailId = 'run_seed_dlq_01';
       const runFailStart = new Date(Date.now() - 35 * 60_000).toISOString();
@@ -959,21 +504,21 @@ echo "[5/5] Verifica checksum completata — 0 anomalie rilevate. Sync ERP termi
       this.db
         .prepare(
           `INSERT INTO job_runs (id, job_id, version, trigger, status, dry_run, exit_code, duration_ms, worker, pid, attempt, max_attempts, error_message, env_overrides_json, started_at, finished_at)
-           VALUES (?, ?, 1, 'CRON', 'FAILED', 0, 1, 96, 'local-node-worker', NULL, 1, 2, 'Timeout temporaneo endpoint ERP esterno (HTTP 503)', '{}', ?, ?)`
+           VALUES (?, ?, 1, 'CRON', 'FAILED', 0, 1, 96, 'local-node-worker', NULL, 1, 2, ?, '{}', ?, ?)`
         )
-        .run(runFailId, SEED_JOB_IDS.apiSync, runFailStart, runFailEnd);
+        .run(runFailId, SEED_JOB_IDS.apiSync, seedText.seedRuns.apiSyncFailure, runFailStart, runFailEnd);
       this.db
         .prepare('UPDATE jobs SET last_run_at = ?, last_run_status = ?, avg_duration_ms = 96 WHERE id = ?')
         .run(runFailEnd, 'FAILED', SEED_JOB_IDS.apiSync);
       this.db
         .prepare('INSERT INTO job_run_logs (run_id, ts, stream, line) VALUES (?, ?, ?, ?)')
-        .run(runFailId, runFailStart, 'stderr', '[API Sync] Timeout temporaneo endpoint ERP esterno (HTTP 503).');
+        .run(runFailId, runFailStart, 'stderr', `[API Sync] ${seedText.seedRuns.apiSyncFailure}.`);
       this.db
         .prepare(
           `INSERT INTO job_dlq (id, run_id, job_id, exit_code, error_code, error_summary, env_overrides_json, replayed, created_at)
-           VALUES ('dlq_seed_01', ?, ?, 1, 'HTTP_503', 'Timeout temporaneo endpoint ERP esterno (HTTP 503)', '{}', 0, ?)`
+           VALUES ('dlq_seed_01', ?, ?, 1, 'HTTP_503', ?, '{}', 0, ?)`
         )
-        .run(runFailId, SEED_JOB_IDS.apiSync, runFailEnd);
+        .run(runFailId, SEED_JOB_IDS.apiSync, seedText.seedRuns.apiSyncFailure, runFailEnd);
     }
 
     // 6. Seed Vault Secrets (encrypted with active KMS key v1; refresh if dev ephemeral key changed)

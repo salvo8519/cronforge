@@ -3,6 +3,7 @@ import {
   type NativeConnectorRuntime,
 } from '../NativeConnectorForm';
 import type { ContainerNetworkMode, IsolationMode, JobRuntime } from '../../types';
+import { translations, type Language, type TemplateId } from '../../i18n/translations';
 
 export interface OperationalTemplate {
   id: string;
@@ -30,11 +31,49 @@ export function isNativeRuntime(rt: JobRuntime): rt is NativeConnectorRuntime {
   return rt === 'native_files' || rt === 'native_sftp' || rt === 'native_email';
 }
 
-export const SCRIPT_TEMPLATES: OperationalTemplate[] = [
+/** Messages printed by the template scripts; bash and PowerShell variables stay literal. */
+interface TemplateScriptText {
+  backupStart: string;
+  backupDone: string;
+  cleanupStart: string;
+  cleanupDone: string;
+  monitorCheck: string;
+  monitorUsage: string;
+  psStart: string;
+  psSampleLog: string;
+  psArchived: string;
+}
+
+const TEMPLATE_SCRIPT_TEXT: Record<Language, TemplateScriptText> = {
+  it: {
+    backupStart: '[Backup] Avvio archiviazione cartella: ${SOURCE_DIR}',
+    backupDone: '[Backup] Completato con successo (copie mantenute: ${KEEP_COPIES}).',
+    cleanupStart: '[Cleanup] Rimozione file .tmp e .log più vecchi di ${RETENTION_DAYS} giorni in ${TARGET_DIR}...',
+    cleanupDone: '[Cleanup] Operazione completata.',
+    monitorCheck: '[Monitor] Controllo risorse',
+    monitorUsage: 'Occupazione disco: ${USAGE_PCT}% (soglia: ${DISK_WARN_PCT}%)',
+    psStart: '[PowerShell] Avvio rotazione log Windows',
+    psSampleLog: 'Log applicativo verificato il',
+    psArchived: '[PowerShell] Archivio verificato',
+  },
+  en: {
+    backupStart: '[Backup] Archiving folder: ${SOURCE_DIR}',
+    backupDone: '[Backup] Completed successfully (copies kept: ${KEEP_COPIES}).',
+    cleanupStart: '[Cleanup] Removing .tmp and .log files older than ${RETENTION_DAYS} days in ${TARGET_DIR}...',
+    cleanupDone: '[Cleanup] Done.',
+    monitorCheck: '[Monitor] Resource check',
+    monitorUsage: 'Disk usage: ${USAGE_PCT}% (threshold: ${DISK_WARN_PCT}%)',
+    psStart: '[PowerShell] Starting Windows log rotation',
+    psSampleLog: 'Application log verified on',
+    psArchived: '[PowerShell] Archive verified',
+  },
+};
+
+type TemplateDef = Omit<OperationalTemplate, 'label' | 'category'> & { id: TemplateId };
+
+const TEMPLATE_DEFS = (m: TemplateScriptText): TemplateDef[] => [
   {
     id: 'biz-backup-archive',
-    label: 'Backup & Archiviazione Notturna (SHA-256 + Rotazione)',
-    category: 'Backup',
     runtime: 'bash',
     cron: '0 2 * * *',
     isolationMode: 'local',
@@ -52,16 +91,14 @@ STAMP=$(date -u +"%Y%m%d-%H%M%S")
 mkdir -p "\${SOURCE_DIR}" "\${ARCHIVE_DIR}"
 SNAPSHOT="\${ARCHIVE_DIR}/backup-\${STAMP}.tar.gz"
 
-echo "[Backup] Avvio archiviazione cartella: \${SOURCE_DIR}"
+echo "${m.backupStart}"
 tar --exclude='backups' -czf "\${SNAPSHOT}" -C "\${SOURCE_DIR}" .
 sha256sum "\${SNAPSHOT}"
 ls -1t "\${ARCHIVE_DIR}"/backup-*.tar.gz 2>/dev/null | tail -n +$((KEEP_COPIES + 1)) | xargs -r rm -f
-echo "[Backup] Completato con successo (copie mantenute: \${KEEP_COPIES})."`,
+echo "${m.backupDone}"`,
   },
   {
     id: 'biz-log-cleanup',
-    label: 'Pulizia Log e File Temporanei Scaduti',
-    category: 'Manutenzione',
     runtime: 'bash',
     cron: '30 3 * * 0',
     isolationMode: 'local',
@@ -75,14 +112,12 @@ TARGET_DIR="\${CLEANUP_DIR:-/tmp/cronforge-exports}"
 RETENTION_DAYS="\${RETENTION_DAYS:-14}"
 mkdir -p "\${TARGET_DIR}"
 
-echo "[Cleanup] Rimozione file .tmp e .log più vecchi di \${RETENTION_DAYS} giorni in \${TARGET_DIR}..."
+echo "${m.cleanupStart}"
 find "\${TARGET_DIR}" -maxdepth 2 -type f \\( -name "*.tmp" -o -name "*.log" \\) -mtime "+\${RETENTION_DAYS}" -print -delete
-echo "[Cleanup] Operazione completata."`,
+echo "${m.cleanupDone}"`,
   },
   {
     id: 'biz-health-monitor',
-    label: 'Controllo Salute Servizi & Spazio Disco',
-    category: 'Monitoring',
     runtime: 'bash',
     cron: '*/15 * * * *',
     isolationMode: 'local',
@@ -93,15 +128,13 @@ echo "[Cleanup] Operazione completata."`,
 set -euo pipefail
 
 DISK_WARN_PCT="\${DISK_WARN_PCT:-85}"
-echo "[Monitor] Controllo risorse (\$(date -u +"%Y-%m-%dT%H:%M:%SZ"))"
+echo "${m.monitorCheck} (\$(date -u +"%Y-%m-%dT%H:%M:%SZ"))"
 df -h / | head -n 5
 USAGE_PCT=$(df -P / | awk 'NR==2 {gsub("%",""); print $5}')
-echo "Occupazione disco: \${USAGE_PCT}% (soglia: \${DISK_WARN_PCT}%)"`,
+echo "${m.monitorUsage}"`,
   },
   {
     id: 'biz-data-quality',
-    label: 'Validazione & Pulizia Dati CSV/JSON (ETL)',
-    category: 'Dati',
     runtime: 'python3',
     cron: '0 7 * * 1-5',
     isolationMode: 'local',
@@ -135,8 +168,6 @@ print(json.dumps({
   },
   {
     id: 'biz-api-erp-sync',
-    label: 'Sincronizzazione API / ERP Esterno (con Idempotenza)',
-    category: 'Integrazioni',
     runtime: 'node',
     cron: '*/30 * * * *',
     isolationMode: 'local',
@@ -166,8 +197,6 @@ console.log('[API Sync] HTTP', res.status);`,
   },
   {
     id: 'native-files-zip',
-    label: 'Nativo (Zero Script) — Comprimi & Rinomina Cartella',
-    category: 'Native',
     runtime: 'native_files',
     cron: '0 2 * * *',
     isolationMode: 'local',
@@ -178,8 +207,6 @@ console.log('[API Sync] HTTP', res.status);`,
   },
   {
     id: 'native-sftp-sync',
-    label: 'Nativo (Zero Script) — Scambio File SFTP Partner',
-    category: 'Native',
     runtime: 'native_sftp',
     cron: '0 */2 * * *',
     isolationMode: 'local',
@@ -190,8 +217,6 @@ console.log('[API Sync] HTTP', res.status);`,
   },
   {
     id: 'native-smtp-zip',
-    label: 'Nativo (Zero Script) — Invio Email Report con Zip',
-    category: 'Native',
     runtime: 'native_email',
     cron: '0 9 * * 1',
     isolationMode: 'local',
@@ -202,8 +227,6 @@ console.log('[API Sync] HTTP', res.status);`,
   },
   {
     id: 'win-powershell',
-    label: 'Windows PowerShell — Rotazione Log & Copia Cartella',
-    category: 'Windows',
     runtime: 'powershell',
     cron: '30 1 * * *',
     isolationMode: 'local',
@@ -214,17 +237,26 @@ console.log('[API Sync] HTTP', res.status);`,
 $Stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ")
 $SourceDir = if ($env:EXPORT_DIR) { $env:EXPORT_DIR } else { Join-Path ([System.IO.Path]::GetTempPath()) "cronforge-win-logs" }
 
-Write-Output "[PowerShell] Avvio rotazione log Windows ($Stamp) env=$($env:APP_ENV)"
+Write-Output "${m.psStart} ($Stamp) env=$($env:APP_ENV)"
 New-Item -ItemType Directory -Force -Path $SourceDir | Out-Null
 $SampleLog = Join-Path $SourceDir "service-$Stamp.log"
-Set-Content -Path $SampleLog -Value "Log applicativo verificato il $Stamp"
+Set-Content -Path $SampleLog -Value "${m.psSampleLog} $Stamp"
 
 $ArchivePath = Join-Path $SourceDir "logs-$Stamp.zip"
 Compress-Archive -Path $SampleLog -DestinationPath $ArchivePath -Force
 $Hash = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash
-Write-Output "[PowerShell] Archivio verificato: $ArchivePath (SHA256=$Hash)"`,
+Write-Output "${m.psArchived}: $ArchivePath (SHA256=$Hash)"`,
   },
 ];
+
+/**
+ * Templates in the UI language: one structure for every language; labels and categories come
+ * from `translations.ts`, script messages from TEMPLATE_SCRIPT_TEXT.
+ */
+export function getScriptTemplates(lang: Language): OperationalTemplate[] {
+  const names = translations[lang].jobTemplates;
+  return TEMPLATE_DEFS(TEMPLATE_SCRIPT_TEXT[lang]).map((def) => ({ ...def, ...names[def.id] }));
+}
 
 export function computeLineDiff(oldText: string, newText: string): Array<{ type: 'same' | 'add' | 'del'; text: string }> {
   const oldLines = oldText.split('\n');
