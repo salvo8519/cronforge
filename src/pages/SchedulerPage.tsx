@@ -26,10 +26,27 @@ import { DetailInspector, RightDrawer, RowActionMenu } from '../components/ui/Ri
 import { formatDateTime, StatusLabel } from '../components/ui/StatusText';
 import { useToast } from '../components/ui/ToastContext';
 
+interface ActiveLockItem {
+  runId: string;
+  jobId: string;
+  pid: number | null;
+  jobName?: string;
+  concurrencyPolicy?: 'FORBID_OVERLAP' | 'ALLOW' | 'REPLACE';
+  startedAt?: string | null;
+}
+
 interface SchedulerState {
   enabled: boolean;
   pollIntervalSec: number;
-  activeLocks: Array<{ runId: string; jobId: string; pid: number | null }>;
+  activeLocks: ActiveLockItem[];
+}
+
+function formatElapsed(startedAt: string | null | undefined, nowMs: number): string {
+  if (!startedAt) return '00:00';
+  const sec = Math.max(0, Math.floor((nowMs - new Date(startedAt).getTime()) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 export function SchedulerPage({ canWrite }: { canWrite: boolean }) {
@@ -37,6 +54,7 @@ export function SchedulerPage({ canWrite }: { canWrite: boolean }) {
   const { pushToast } = useToast();
   const [state, setState] = useState<SchedulerState | null>(null);
   const [jobs, setJobs] = useState<JobItem[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Interactive schedule builder (top panel)
   const [selectedJobId, setSelectedJobId] = useState<string>('');
@@ -80,7 +98,22 @@ export function SchedulerPage({ canWrite }: { canWrite: boolean }) {
 
   useEffect(() => {
     void loadData();
+    const poll = window.setInterval(() => {
+      apiRequest<SchedulerState>('/api/v1/scheduler/state')
+        .then((st) => setState(st))
+        .catch(() => {
+          // ignore transient background poll errors
+        });
+    }, 2000);
+    return () => window.clearInterval(poll);
   }, [loadData]);
+
+  useEffect(() => {
+    if (!state || state.activeLocks.length === 0) return;
+    setNowMs(Date.now());
+    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, [state?.activeLocks.length]);
 
   // Live preview for read-only detail drawer
   useEffect(() => {
@@ -431,22 +464,88 @@ export function SchedulerPage({ canWrite }: { canWrite: boolean }) {
           </div>
         </SectionCard>
 
-        <SectionCard title={t.scheduler.activeLocks}>
-          {!state || state.activeLocks.length === 0 ? (
-            <div className="py-6 text-center text-xs text-[var(--text-muted)]">{t.scheduler.noLocks}</div>
-          ) : (
-            <ul className="divide-y divide-[var(--border-divider)]">
-              {state.activeLocks.map((lock) => (
-                <li key={lock.runId} className="py-2 text-xs font-mono flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)]">
-                    <Lock className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-                    {lock.jobId}
-                  </span>
-                  <span className="text-[var(--text-muted)]">PID {lock.pid ?? '—'}</span>
-                </li>
-              ))}
-            </ul>
-          )}
+        <SectionCard
+          title={t.scheduler.activeLocks}
+          headerRight={
+            state && (
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[var(--text-muted)]">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    state.activeLocks.length > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-[var(--border-default)]'
+                  }`}
+                />
+                {state.activeLocks.length}{' '}
+                {lang === 'it'
+                  ? state.activeLocks.length === 1
+                    ? 'attivo'
+                    : 'attivi'
+                  : 'active'}
+              </span>
+            )
+          }
+        >
+          <div className="flex flex-col justify-between h-full gap-4">
+            {!state || state.activeLocks.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[var(--text-muted)]">{t.scheduler.noLocks}</div>
+            ) : (
+              <ul className="space-y-2.5">
+                {state.activeLocks.map((lock) => {
+                  const matchedJob = jobs.find((j) => j.id === lock.jobId);
+                  const displayName = lock.jobName || matchedJob?.name || lock.jobId;
+                  const policy = lock.concurrencyPolicy || matchedJob?.concurrencyPolicy || 'FORBID_OVERLAP';
+                  return (
+                    <li
+                      key={lock.runId}
+                      className="rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]/70 p-3 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <Lock className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                              {displayName}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              {formatConcurrencyLabel(policy, lang)}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="font-mono text-[11px] tabular-nums font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                          {formatElapsed(lock.startedAt, nowMs)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-muted)] pt-1.5 border-t border-[var(--border-divider)]">
+                        <span className="truncate">{lock.runId.slice(0, 18)}</span>
+                        <span className="shrink-0">PID {lock.pid ?? '—'}</span>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            <div className="pt-3 border-t border-[var(--border-divider)] space-y-1.5 text-[11px]">
+              <div className="flex items-center justify-between text-[var(--text-muted)]">
+                <span>{lang === 'it' ? 'Motore scheduler' : 'Scheduler engine'}</span>
+                <span className="font-medium text-[var(--text-primary)]">
+                  {state?.enabled
+                    ? lang === 'it'
+                      ? 'Attivo'
+                      : 'Active'
+                    : lang === 'it'
+                      ? 'In pausa'
+                      : 'Paused'}
+                  {state ? ` · ${state.pollIntervalSec}s` : ''}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[var(--text-muted)]">
+                <span>{lang === 'it' ? 'Job protetti da overlap' : 'Overlap-protected jobs'}</span>
+                <span className="font-mono tabular-nums text-[var(--text-primary)]">
+                  {jobs.filter((j) => j.concurrencyPolicy === 'FORBID_OVERLAP').length} / {jobs.length}
+                </span>
+              </div>
+            </div>
+          </div>
         </SectionCard>
       </div>
 

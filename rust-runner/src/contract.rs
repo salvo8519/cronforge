@@ -58,6 +58,8 @@ impl Runtime {
             Runtime::Powershell => vec![
                 "-NoProfile".to_string(),
                 "-NonInteractive".to_string(),
+                "-ExecutionPolicy".to_string(),
+                "Bypass".to_string(),
                 "-File".to_string(),
                 script_path.to_string(),
             ],
@@ -77,7 +79,7 @@ impl Runtime {
                     "-NonInteractive".to_string(),
                     "-Command".to_string(),
                     format!(
-                        "$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('{}',[ref]$null,[ref]$e);if($e.Count -gt 0){{$e|ForEach-Object{{[Console]::Error.WriteLine($_.Message)}};exit 1}}",
+                        "$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('{}',[ref]$t,[ref]$e);if($e -and $e.Count -gt 0){{$e|ForEach-Object{{[Console]::Error.WriteLine($_.Message)}};exit 1}}",
                         escaped
                     ),
                 ]

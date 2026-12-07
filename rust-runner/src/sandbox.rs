@@ -92,6 +92,8 @@ mod platform {
         cmd.env("PATH", path)
             .env("HOME", run_dir)
             .env("USERPROFILE", run_dir)
+            .env("APPDATA", run_dir)
+            .env("LOCALAPPDATA", run_dir)
             .env("TMPDIR", run_dir)
             .env("TMP", run_dir)
             .env("TEMP", run_dir);
@@ -109,6 +111,7 @@ mod platform {
             "PROCESSOR_ARCHITECTURE",
             "NUMBER_OF_PROCESSORS",
             "OS",
+            "PSMODULEPATH",
         ] {
             if let Ok(val) = std::env::var(key) {
                 cmd.env(key, val);

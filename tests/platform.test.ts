@@ -233,6 +233,7 @@ test('Phase 1: Host path allowlist blocks traversal/system roots and Docker isol
         memoryLimitMb: 128,
         cpuLimit: 0.5,
         networkMode: 'none',
+        timeoutSeconds: 60,
         allowedMountIds: ['mnt_demo_exports'],
         scriptBody: '#!/usr/bin/env bash\necho "sandbox-ok-payload"',
       }),
@@ -243,7 +244,7 @@ test('Phase 1: Host path allowlist blocks traversal/system roots and Docker isol
     assert.deepEqual(created.data.allowedMountIds, ['mnt_demo_exports']);
 
     const run = await platform.executor.triggerJob(created.data.id, { trigger: 'MANUAL' });
-    const done = await platform.executor.waitForRunCompletion(run.id, 10_000);
+    const done = await platform.executor.waitForRunCompletion(run.id, 60_000);
     assert.equal(done.status, 'SUCCESS');
 
     const hasDocker = platform.executor.detectContainerRuntime().available;

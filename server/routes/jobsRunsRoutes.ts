@@ -752,6 +752,24 @@ export function registerJobsRunsAndDlqRoutes(
     });
   });
 
+  const buildEnrichedLocks = () => {
+    const rawLocks = executor.getActiveLocks();
+    return rawLocks.map((lock) => {
+      const job = store.db
+        .prepare('SELECT name, concurrency_policy FROM jobs WHERE id = ?')
+        .get(lock.jobId) as { name: string; concurrency_policy: string } | undefined;
+      const run = store.db
+        .prepare('SELECT started_at FROM job_runs WHERE id = ?')
+        .get(lock.runId) as { started_at: string | null } | undefined;
+      return {
+        ...lock,
+        jobName: job?.name ?? lock.jobId,
+        concurrencyPolicy: job?.concurrency_policy ?? 'FORBID_OVERLAP',
+        startedAt: run?.started_at ?? null,
+      };
+    });
+  };
+
   app.get('/api/v1/scheduler/state', h.authenticate, h.requirePermission('jobs:read'), (req, res) => {
     const settings = store.getSetting<{ enabled: boolean; pollIntervalSec: number }>('scheduler', {
       enabled: true,
@@ -759,7 +777,7 @@ export function registerJobsRunsAndDlqRoutes(
     });
     h.sendOk(req, res, {
       ...settings,
-      activeLocks: executor.getActiveLocks(),
+      activeLocks: buildEnrichedLocks(),
     });
   });
 
@@ -780,7 +798,7 @@ export function registerJobsRunsAndDlqRoutes(
       details: { enabled, pollIntervalSec },
       ipAddress: req.ip,
     });
-    h.sendOk(req, res, { enabled, pollIntervalSec, activeLocks: executor.getActiveLocks() });
+    h.sendOk(req, res, { enabled, pollIntervalSec, activeLocks: buildEnrichedLocks() });
   });
 
   // ==================== RUNS & LIVE LOGS (SSE) ====================

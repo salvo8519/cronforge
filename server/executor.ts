@@ -83,12 +83,12 @@ const RUNTIME_MAP: Record<
     bin: process.platform === 'win32' ? 'powershell.exe' : 'pwsh',
     containerBin: 'pwsh',
     ext: 'ps1',
-    runArgs: (p) => ['-NoProfile', '-NonInteractive', '-File', p],
+    runArgs: (p) => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', p],
     syntaxCheckArgs: (p) => [
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('${p.replace(/'/g, "''")}',[ref]$null,[ref]$e);if($e.Count -gt 0){$e|ForEach-Object{[Console]::Error.WriteLine($_.Message)};exit 1}`,
+      `$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('${p.replace(/'/g, "''")}',[ref]$t,[ref]$e);if($e -and $e.Count -gt 0){$e|ForEach-Object{[Console]::Error.WriteLine($_.Message)};exit 1}`,
     ],
   },
 };
@@ -1205,7 +1205,14 @@ export class JobExecutor {
 
     const scriptFileName = `script.${rt.ext}`;
     const scriptPath = path.join(runDir, scriptFileName);
-    fs.writeFileSync(scriptPath, job.scriptBody, { encoding: 'utf8', mode: 0o700 });
+    // Container runs with --cap-drop=ALL (no CAP_DAC_OVERRIDE), so a non-root host UID's
+    // 0700 file cannot be read by container UID 0. Use 0555 (read+exec) on the :ro bind mount.
+    fs.writeFileSync(scriptPath, job.scriptBody, { encoding: 'utf8', mode: 0o555 });
+    try {
+      fs.chmodSync(scriptPath, 0o555);
+    } catch {
+      // ignore on win32
+    }
 
     const image = validateContainerImageName(
       job.containerImage?.trim() ||
