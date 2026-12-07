@@ -87,7 +87,7 @@ Ogni azienda dipende da decine di processi operativi ricorrenti: esportazioni co
 ### Control Plane Principale — Dashboard
 
 <p align="center">
-  <img src="./docs-site/assets/screen-dashboard.png" alt="CronForge Dashboard Principale — KPI, Prossime Esecuzioni, Esecuzioni Recenti e Sidebar ERP Collassabile" width="100%" />
+  <img src="docs/assets/showcase.png" alt="CronForge Dashboard Principale — KPI, Prossime Esecuzioni, Esecuzioni Recenti e Sidebar ERP Collassabile" width="100%" />
   <br />
   <em><strong>Dashboard</strong> — Visibilità direzionale e operativa immediata: job attivi, tasso di successo ultime 24h, fallimenti aperti, prossime esecuzioni pianificate, trend recente e navigazione ERP collassabile a tre pilastri (<strong>Operazioni</strong>, <strong>Governance</strong>, <strong>Sicurezza</strong>).</em>
 </p>

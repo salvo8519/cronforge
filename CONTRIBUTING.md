@@ -34,7 +34,7 @@ the commands and rules for automated work on this repository. This guide is for 
 - [ ] `npm run lint` passes with zero errors.
 - [ ] `npm test` passes 100%.
 - [ ] `npm run build` completes cleanly.
-- [ ] No `.env`, SQLite `.db` files, screenshots, or local artifacts are committed.
+- [ ] No `.env`, SQLite `.db` files, personal screenshots, or local artifacts are committed. The product screenshot at `docs/assets/showcase.png` is the exception and follows the rule in [AGENTS.md](./AGENTS.md#showcase-image).
 - [ ] `README.md` or `.env.example` is updated if new options or endpoints were introduced.
 
 ## Licensing of Contributions (CLA)
