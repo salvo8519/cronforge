@@ -30,7 +30,7 @@
     "compression": "^1.8.2",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
-    "lucide-react": "^0.546.0",
+    "lucide-react": "^1.87.0",
     "nats": "^2.29.3",
     "nodemailer": "^10.6.3",
     "pg": "^8.23.1",
