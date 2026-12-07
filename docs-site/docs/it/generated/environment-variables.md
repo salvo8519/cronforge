@@ -58,11 +58,11 @@
 | `GARAGE_S3_SECRET_KEY` | `(unset)` | Configuration parameter. |
 | `GARAGE_S3_FORCE_PATH_STYLE` | `true` | Configuration parameter. |
 
-## Dev / Staging Sandbox (dev-tools profile)
+## Dev / Staging Sandbox (docker-compose.dev-tools.yml)
 
 | Variabile | Default | Descrizione |
 |---|---|---|
-| `DEV_MAILPIT_USER` | `(unset)` | DEV / STAGING ONLY (--profile dev-tools or docker-compose.dev-tools.yml) Never set weak passwords or expose these loopback-only test services in production. Vault values for Mailpit: SMTP_HOST=127.0.0.1 (or mailpit in Docker), SMTP_PORT=1025 Vault values for SFTPGo:  SFTP_HOST=127.0.0.1 (or sftpgo in Docker),  SFTP_PORT=2022 |
+| `DEV_MAILPIT_USER` | `(unset)` | DEV / STAGING ONLY (docker-compose.dev-tools.yml, alone or added to the high-scale stack with a second -f) Never set weak passwords or expose these loopback-only test services in production. Vault values for Mailpit: SMTP_HOST=127.0.0.1 (or mailpit in Docker), SMTP_PORT=1025 Vault values for SFTPGo:  SFTP_HOST=127.0.0.1 (or sftpgo in Docker),  SFTP_PORT=2022 |
 | `DEV_MAILPIT_PASS` | `(unset)` | Configuration parameter. |
 | `DEV_SFTPGO_ADMIN_USER` | `(unset)` | Configuration parameter. |
 | `DEV_SFTPGO_ADMIN_PASS` | `(unset)` | Configuration parameter. |

@@ -1,10 +1,12 @@
 # CronForge High-Scale Enterprise Stack (500 - 1,000+ job/min)
 # Topology: PostgreSQL 16 + NATS JetStream + Deuxfleurs Garage S3 + Split API & Scheduler Control Planes
-# Production usage (dev-tools NOT started):
+# Production usage:
 #   export CRONFORGE_MASTER_KEY="$(openssl rand -hex 32)"
+#   export POSTGRES_PASSWORD="$(openssl rand -base64 24)"
 #   docker compose -f docker-compose.highscale.yml up -d --build
-# Staging / local test usage (adds optional Mailpit SMTP + SFTPGo SFTP sandbox):
-#   docker compose -f docker-compose.highscale.yml --profile dev-tools up -d --build
+# Staging / local test usage (adds the Mailpit SMTP + SFTPGo SFTP sandbox, defined only in
+# docker-compose.dev-tools.yml so that production never needs its DEV_* variables):
+#   docker compose -f docker-compose.highscale.yml -f docker-compose.dev-tools.yml up -d --build
 
 services:
   postgres:
@@ -130,48 +132,8 @@ services:
       timeout: 5s
       retries: 5
 
-  # ==================== OPTIONAL DEV / STAGING SANDBOX (NEVER STARTED IN PROD) ====================
-  mailpit:
-    image: axllent/mailpit:v1.24
-    container_name: cronforge-dev-mailpit
-    profiles: ["dev-tools"]
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:1025:1025" # SMTP (loopback only)
-      - "127.0.0.1:8025:8025" # Webmail UI (loopback only)
-    environment:
-      MP_SMTP_AUTH: "${DEV_MAILPIT_USER:?Set DEV_MAILPIT_USER in .env}:${DEV_MAILPIT_PASS:?Set DEV_MAILPIT_PASS in .env}"
-      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
-      MP_MAX_MESSAGES: "500"
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8025/livez"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-
-  sftpgo:
-    image: drakkan/sftpgo:v2.6.6
-    container_name: cronforge-dev-sftpgo
-    profiles: ["dev-tools"]
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:2022:2022" # SFTP/SSH2 (loopback only)
-      - "127.0.0.1:8085:8080" # Admin & WebClient UI (loopback only)
-    environment:
-      SFTPGO_DEFAULT_ADMIN_USERNAME: "${DEV_SFTPGO_ADMIN_USER:?Set DEV_SFTPGO_ADMIN_USER in .env}"
-      SFTPGO_DEFAULT_ADMIN_PASSWORD: "${DEV_SFTPGO_ADMIN_PASS:?Set DEV_SFTPGO_ADMIN_PASS in .env}"
-      SFTPGO_FTPD__BINDINGS__0__PORT: "0" # Disable plaintext FTP; SFTP (SSH2) only
-    volumes:
-      - cronforge_sftpgo_data:/srv/sftpgo
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-
 volumes:
   cronforge_pg_data:
   cronforge_nats_data:
   cronforge_garage_meta:
   cronforge_garage_data:
-  cronforge_sftpgo_data:

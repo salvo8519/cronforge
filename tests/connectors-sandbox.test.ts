@@ -478,7 +478,7 @@ describe('Connector Sandbox E2E (SMTP / Mailpit & SFTP / SFTPGo) + Dev-Tools Sec
     assert.equal(fs.readFileSync(uploadedPath, 'utf8'), 'id,importo\n101,1250.00\n');
   });
 
-  it('3. Security guardrails: SSRF metadata block remains active and Compose dev-tools stay strictly loopback & profile-gated', async () => {
+  it('3. Security guardrails: SSRF metadata block remains active and Compose dev-tools stay strictly loopback & out of the production stack', async () => {
     // Cloud metadata IP must still be rejected by native_email & native_sftp
     const ssrfEmail = await testConnectorConnection({
       runtime: 'native_email',
@@ -511,15 +511,18 @@ describe('Connector Sandbox E2E (SMTP / Mailpit & SFTP / SFTPGo) + Dev-Tools Sec
     const highscale = fs.readFileSync(path.resolve('docker-compose.highscale.yml'), 'utf8');
     const devTools = fs.readFileSync(path.resolve('docker-compose.dev-tools.yml'), 'utf8');
 
-    assert.ok(highscale.includes('profiles: ["dev-tools"]'), 'dev-tools must be gated behind Compose profile');
-    for (const content of [highscale, devTools]) {
-      assert.ok(content.includes('127.0.0.1:1025:1025'), 'Mailpit SMTP must bind loopback only');
-      assert.ok(content.includes('127.0.0.1:8025:8025'), 'Mailpit UI must bind loopback only');
-      assert.ok(content.includes('127.0.0.1:2022:2022'), 'SFTPGo SFTP must bind loopback only');
-      assert.ok(content.includes('127.0.0.1:8085:8080'), 'SFTPGo UI must bind loopback only');
-      assert.ok(content.includes('SFTPGO_FTPD__BINDINGS__0__PORT: "0"'), 'Plaintext FTP must be disabled');
-      assert.ok(content.includes('${DEV_MAILPIT_PASS:?'), 'Mailpit password must come from env');
-      assert.ok(content.includes('${DEV_SFTPGO_ADMIN_PASS:?'), 'SFTPGo admin password must come from env');
-    }
+    // The production stack must not define the sandbox at all: Compose interpolates every
+    // service, including those of inactive profiles, so any DEV_* guard here would block
+    // `docker compose -f docker-compose.highscale.yml up` in production (issue #18).
+    assert.ok(!/^\s{2}(mailpit|sftpgo):/m.test(highscale), 'Sandbox services must live only in docker-compose.dev-tools.yml');
+    assert.ok(!highscale.includes('${DEV_'), 'Production stack must not require DEV_* sandbox variables');
+
+    assert.ok(devTools.includes('127.0.0.1:1025:1025'), 'Mailpit SMTP must bind loopback only');
+    assert.ok(devTools.includes('127.0.0.1:8025:8025'), 'Mailpit UI must bind loopback only');
+    assert.ok(devTools.includes('127.0.0.1:2022:2022'), 'SFTPGo SFTP must bind loopback only');
+    assert.ok(devTools.includes('127.0.0.1:8085:8080'), 'SFTPGo UI must bind loopback only');
+    assert.ok(devTools.includes('SFTPGO_FTPD__BINDINGS__0__PORT: "0"'), 'Plaintext FTP must be disabled');
+    assert.ok(devTools.includes('${DEV_MAILPIT_PASS:?'), 'Mailpit password must come from env');
+    assert.ok(devTools.includes('${DEV_SFTPGO_ADMIN_PASS:?'), 'SFTPGo admin password must come from env');
   });
 });
