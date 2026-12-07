@@ -9,6 +9,7 @@ import {
   agentUpdateStatusSchema,
   releaseManifestSchema,
   validateWithZod,
+  routeParam,
 } from '../validation.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
 
@@ -35,7 +36,7 @@ export function registerFleetUpdateRoutes(
         return;
       }
 
-      const updated = agentTransport.updateAgentConfig(req.params.agentId, parsed.data);
+      const updated = agentTransport.updateAgentConfig(routeParam(req, 'agentId'), parsed.data);
       if (!updated) {
         h.sendErr(req, res, 404, 'NOT_FOUND', 'Remote agent not found');
         return;
@@ -193,7 +194,7 @@ export function registerFleetUpdateRoutes(
   // ==================== AGENT-AUTHENTICATED SIGNED UPDATE VERIFICATION ====================
   app.get('/api/v1/agents/releases/:manifestId/verify', authenticateAgent, (req, res) => {
     const manifests = agentTransport.listReleaseManifests();
-    const found = manifests.find((m) => m.id === req.params.manifestId);
+    const found = manifests.find((m) => m.id === routeParam(req, 'manifestId'));
     if (!found) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Release manifest not found');
       return;

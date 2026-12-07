@@ -6,7 +6,7 @@ import { eventBus } from '../eventBus.js';
 import type { JobExecutor } from '../executor.js';
 import { ipRateLimiter } from '../security.js';
 import type { AgentTransportMode, ExecutionMode, RunStatus } from '../types.js';
-import { agentEnrollSchema, enrollmentTokenCreateSchema, validateWithZod } from '../validation.js';
+import { agentEnrollSchema, enrollmentTokenCreateSchema, validateWithZod, routeParam } from '../validation.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
 
 export type AgentAuthMiddleware = (req: Request, res: Response, next: NextFunction) => void;
@@ -121,7 +121,7 @@ export function registerAgentProtocolRoutes(
   });
 
   app.delete('/api/v1/security/agents/:agentId', h.authenticate, h.requirePermission('security:write'), (req, res) => {
-    const removed = agentTransport.revokeAgent(req.params.agentId);
+    const removed = agentTransport.revokeAgent(routeParam(req, 'agentId'));
     if (!removed) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Remote agent not found');
       return;
@@ -131,7 +131,7 @@ export function registerAgentProtocolRoutes(
       actorEmail: req.actor!.email,
       action: 'REMOTE_AGENT_REVOKED',
       resourceType: 'remote_agent',
-      resourceId: req.params.agentId,
+      resourceId: routeParam(req, 'agentId'),
       ipAddress: req.ip,
     });
     h.sendOk(req, res, { revoked: true });
@@ -243,7 +243,7 @@ export function registerAgentProtocolRoutes(
 
   app.post('/api/v1/agents/runs/:runId/logs', authenticateAgent, (req, res) => {
     const agent = (req as Request & { remoteAgent?: ReturnType<typeof agentTransport.authenticateAgentToken> }).remoteAgent!;
-    const run = executor.getRunById(req.params.runId);
+    const run = executor.getRunById(routeParam(req, 'runId'));
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
@@ -253,13 +253,13 @@ export function registerAgentProtocolRoutes(
       return;
     }
     const entries = Array.isArray(req.body?.entries) ? req.body.entries.slice(0, 500) : [];
-    const written = executor.appendRemoteLogs(req.params.runId, entries);
+    const written = executor.appendRemoteLogs(routeParam(req, 'runId'), entries);
     h.sendOk(req, res, { written });
   });
 
   app.post('/api/v1/agents/runs/:runId/complete', authenticateAgent, (req, res) => {
     const agent = (req as Request & { remoteAgent?: ReturnType<typeof agentTransport.authenticateAgentToken> }).remoteAgent!;
-    const existingRun = executor.getRunById(req.params.runId);
+    const existingRun = executor.getRunById(routeParam(req, 'runId'));
     if (!existingRun) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
@@ -283,7 +283,7 @@ export function registerAgentProtocolRoutes(
         ? rawExecMode
         : undefined;
 
-    const updated = executor.completeRemoteRun(req.params.runId, {
+    const updated = executor.completeRemoteRun(routeParam(req, 'runId'), {
       status: validStatus,
       exitCode: req.body?.exitCode === null || req.body?.exitCode === undefined ? null : Number(req.body.exitCode),
       durationMs: Number(req.body?.durationMs ?? 1),

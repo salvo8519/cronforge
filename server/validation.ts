@@ -534,3 +534,18 @@ export function validateWithZod<T>(
     issues: res.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
   };
 }
+
+/**
+ * Reads a named route parameter (`/jobs/:jobId`) as a string.
+ *
+ * Express 5 types `req.params` values as `string | string[]` because wildcard segments can
+ * capture several path parts. A named `:param` segment always yields one string; anything else
+ * means the route and the handler disagree, which is a programming error and surfaces as a 500.
+ */
+export function routeParam(req: { params: Record<string, string | string[] | undefined> }, name: string): string {
+  const value = req.params[name];
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new Error(`Route parameter "${name}" is missing or not a single path segment`);
+  }
+  return value;
+}

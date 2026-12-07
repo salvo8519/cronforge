@@ -14,6 +14,7 @@ import {
   updateUserSchema,
   validateWithZod,
   webhookCreateSchema,
+  routeParam,
 } from '../validation.js';
 import { WEBHOOK_EVENTS, type WebhookService } from '../webhooks.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
@@ -113,20 +114,20 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
   });
 
   app.delete('/api/v1/secrets/:secretId', h.authenticate, h.requirePermission('secrets:write'), (req, res) => {
-    const row = store.db.prepare('SELECT key_name FROM secrets_vault WHERE id = ?').get(req.params.secretId) as
+    const row = store.db.prepare('SELECT key_name FROM secrets_vault WHERE id = ?').get(routeParam(req, 'secretId')) as
       | { key_name: string }
       | undefined;
     if (!row) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Secret not found');
       return;
     }
-    store.db.prepare('DELETE FROM secrets_vault WHERE id = ?').run(req.params.secretId);
+    store.db.prepare('DELETE FROM secrets_vault WHERE id = ?').run(routeParam(req, 'secretId'));
     store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'SECRET_DELETED',
       resourceType: 'secret',
-      resourceId: req.params.secretId,
+      resourceId: routeParam(req, 'secretId'),
       details: { keyName: row.key_name },
       ipAddress: req.ip,
     });
@@ -222,7 +223,7 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
 
   app.post('/api/v1/webhooks/:webhookId/test', h.authenticate, h.requirePermission('webhooks:write'), async (req, res) => {
     try {
-      const delivery = await webhooks.testWebhook(req.params.webhookId);
+      const delivery = await webhooks.testWebhook(routeParam(req, 'webhookId'));
       h.sendOk(req, res, delivery);
     } catch (err) {
       h.sendErr(req, res, 404, 'NOT_FOUND', err instanceof Error ? err.message : 'Webhook test failed');
@@ -230,13 +231,13 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
   });
 
   app.delete('/api/v1/webhooks/:webhookId', h.authenticate, h.requirePermission('webhooks:write'), (req, res) => {
-    store.db.prepare('DELETE FROM webhooks WHERE id = ?').run(req.params.webhookId);
+    store.db.prepare('DELETE FROM webhooks WHERE id = ?').run(routeParam(req, 'webhookId'));
     store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'WEBHOOK_DELETED',
       resourceType: 'webhook',
-      resourceId: req.params.webhookId,
+      resourceId: routeParam(req, 'webhookId'),
       ipAddress: req.ip,
     });
     h.sendOk(req, res, { deleted: true });
@@ -298,13 +299,13 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
   });
 
   app.post('/api/v1/api-keys/:keyId/revoke', h.authenticate, h.requirePermission('apikeys:write'), (req, res) => {
-    store.db.prepare('UPDATE api_keys SET revoked = 1 WHERE id = ?').run(req.params.keyId);
+    store.db.prepare('UPDATE api_keys SET revoked = 1 WHERE id = ?').run(routeParam(req, 'keyId'));
     store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'API_KEY_REVOKED',
       resourceType: 'api_key',
-      resourceId: req.params.keyId,
+      resourceId: routeParam(req, 'keyId'),
       ipAddress: req.ip,
     });
     h.sendOk(req, res, { revoked: true });
@@ -434,7 +435,7 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
       return;
     }
 
-    const roleId = req.params.roleId;
+    const roleId = routeParam(req, 'roleId');
     const existing = store.db
       .prepare('SELECT id, name, description, permissions_json, is_system FROM roles WHERE id = ?')
       .get(roleId) as
@@ -508,7 +509,7 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
   });
 
   app.delete('/api/v1/roles/:roleId', h.authenticate, h.requirePermission('users:write'), (req, res) => {
-    const roleId = req.params.roleId;
+    const roleId = routeParam(req, 'roleId');
     const existing = store.db
       .prepare('SELECT id, name, is_system FROM roles WHERE id = ?')
       .get(roleId) as { id: string; name: string; is_system: number } | undefined;
@@ -604,10 +605,10 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
         h.sendErr(req, res, 400, 'INVALID_ROLE', `Role ${roleId} does not exist`);
         return;
       }
-      store.db.prepare('UPDATE users SET role_id = ? WHERE id = ?').run(roleId, req.params.userId);
+      store.db.prepare('UPDATE users SET role_id = ? WHERE id = ?').run(roleId, routeParam(req, 'userId'));
     }
     if (active !== undefined) {
-      store.db.prepare('UPDATE users SET active = ? WHERE id = ?').run(active ? 1 : 0, req.params.userId);
+      store.db.prepare('UPDATE users SET active = ? WHERE id = ?').run(active ? 1 : 0, routeParam(req, 'userId'));
     }
 
     store.appendAudit({
@@ -615,7 +616,7 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
       actorEmail: req.actor!.email,
       action: 'USER_UPDATED',
       resourceType: 'user',
-      resourceId: req.params.userId,
+      resourceId: routeParam(req, 'userId'),
       details: { roleId, active },
       ipAddress: req.ip,
     });

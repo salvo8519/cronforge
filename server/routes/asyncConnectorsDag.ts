@@ -16,6 +16,7 @@ import {
   stateTransitionRuleCreateSchema,
   testConnectorSchema,
   validateWithZod,
+  routeParam,
 } from '../validation.js';
 
 export interface RouteHelpers {
@@ -69,7 +70,7 @@ export function registerAsyncConnectorsAndDagRoutes(
     const idempotencyKey = (parsed.data.idempotencyKey || headerIdem || '').slice(0, 128) || null;
 
     if (idempotencyKey) {
-      const existingRunId = resultDelivery.findIdempotentRunId(req.params.jobId, idempotencyKey);
+      const existingRunId = resultDelivery.findIdempotentRunId(routeParam(req, 'jobId'), idempotencyKey);
       if (existingRunId) {
         const existingRun = executor.getRunById(existingRunId);
         if (existingRun) {
@@ -119,7 +120,7 @@ export function registerAsyncConnectorsAndDagRoutes(
     }
 
     try {
-      const run = await executor.triggerJob(req.params.jobId, {
+      const run = await executor.triggerJob(routeParam(req, 'jobId'), {
         trigger: req.actor!.type === 'api_key' ? 'API' : 'MANUAL',
         dryRun: Boolean(parsed.data.dryRun),
         envOverrides: parsed.data.envOverrides ?? {},
@@ -192,7 +193,7 @@ export function registerAsyncConnectorsAndDagRoutes(
   });
 
   app.get('/api/v1/runs/:runId/status', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
-    const run = executor.getRunById(req.params.runId);
+    const run = executor.getRunById(routeParam(req, 'runId'));
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
@@ -319,7 +320,7 @@ export function registerAsyncConnectorsAndDagRoutes(
   });
 
   app.delete('/api/v1/dag/dependencies/:depId', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
-    const deleted = dag.removeDependency(req.params.depId, {
+    const deleted = dag.removeDependency(routeParam(req, 'depId'), {
       id: req.actor!.id,
       email: req.actor!.email,
       ip: req.ip,
@@ -328,12 +329,12 @@ export function registerAsyncConnectorsAndDagRoutes(
       h.sendErr(req, res, 404, 'NOT_FOUND', 'DAG dependency not found');
       return;
     }
-    h.sendOk(req, res, { deleted: true, id: req.params.depId });
+    h.sendOk(req, res, { deleted: true, id: routeParam(req, 'depId') });
   });
 
   // ==================== PROTECTED ASYNC RESULT PULL, ACK & CLAIM-CHECK ARTIFACTS ====================
   app.get('/api/v1/runs/:runId/result', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
-    const run = executor.getRunById(req.params.runId);
+    const run = executor.getRunById(routeParam(req, 'runId'));
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
@@ -362,7 +363,7 @@ export function registerAsyncConnectorsAndDagRoutes(
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
-    const run = executor.getRunById(req.params.runId);
+    const run = executor.getRunById(routeParam(req, 'runId'));
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
@@ -385,9 +386,9 @@ export function registerAsyncConnectorsAndDagRoutes(
   });
 
   app.get('/api/v1/async/results/by-correlation/:correlationId', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
-    const runId = resultDelivery.findLatestRunIdByCorrelation(req.params.correlationId);
+    const runId = resultDelivery.findLatestRunIdByCorrelation(routeParam(req, 'correlationId'));
     if (!runId) {
-      h.sendErr(req, res, 404, 'NOT_FOUND', `No async run found for correlationId "${req.params.correlationId}"`);
+      h.sendErr(req, res, 404, 'NOT_FOUND', `No async run found for correlationId "${routeParam(req, 'correlationId')}"`);
       return;
     }
     const run = executor.getRunById(runId);
@@ -407,7 +408,7 @@ export function registerAsyncConnectorsAndDagRoutes(
   });
 
   app.get('/api/v1/runs/:runId/artifacts', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
-    const run = executor.getRunById(req.params.runId);
+    const run = executor.getRunById(routeParam(req, 'runId'));
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
@@ -422,7 +423,7 @@ export function registerAsyncConnectorsAndDagRoutes(
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
-    const run = executor.getRunById(req.params.runId);
+    const run = executor.getRunById(routeParam(req, 'runId'));
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
@@ -448,8 +449,8 @@ export function registerAsyncConnectorsAndDagRoutes(
   app.get('/api/v1/runs/:runId/artifacts/:artifactId/download', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
     const mode = req.query.mode === 'presign' ? 'presign' : 'stream';
     const resolved = await resultDelivery.resolveArtifactDownload({
-      runId: req.params.runId,
-      artifactId: req.params.artifactId,
+      runId: routeParam(req, 'runId'),
+      artifactId: routeParam(req, 'artifactId'),
       mode,
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
@@ -539,7 +540,7 @@ export function registerAsyncConnectorsAndDagRoutes(
   });
 
   app.delete('/api/v1/events/rules/:ruleId', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
-    const deleted = resultDelivery.deleteRule(req.params.ruleId);
+    const deleted = resultDelivery.deleteRule(routeParam(req, 'ruleId'));
     if (!deleted) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'State transition rule not found');
       return;
@@ -549,9 +550,9 @@ export function registerAsyncConnectorsAndDagRoutes(
       actorEmail: req.actor!.email,
       action: 'STATE_RULE_DELETED',
       resourceType: 'state_transition_rule',
-      resourceId: req.params.ruleId,
+      resourceId: routeParam(req, 'ruleId'),
       ipAddress: req.ip,
     });
-    h.sendOk(req, res, { deleted: true, id: req.params.ruleId });
+    h.sendOk(req, res, { deleted: true, id: routeParam(req, 'ruleId') });
   });
 }
