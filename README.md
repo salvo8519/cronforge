@@ -87,7 +87,7 @@ Every organization depends on dozens of recurring operational processes: exporti
 ### Main Control Plane — Dashboard
 
 <p align="center">
-  <img src="./docs-site/assets/screen-dashboard.png" alt="CronForge Main Dashboard — KPIs, Upcoming Executions, Recent Runs & Collapsible ERP Sidebar" width="100%" />
+  <img src="docs/assets/showcase.png" alt="CronForge Main Dashboard — KPIs, Upcoming Executions, Recent Runs & Collapsible ERP Sidebar" width="100%" />
   <br />
   <em><strong>Dashboard</strong> — Instant executive and operational visibility: active jobs, 24h success rate, open failures, upcoming scheduled executions, recent run sparkline, and the collapsible three-pillar ERP navigation (<strong>Operations</strong>, <strong>Governance</strong>, <strong>Security</strong>).</em>
 </p>
