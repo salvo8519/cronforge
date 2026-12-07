@@ -2,6 +2,8 @@
 name = "rust-runner"
 version = "1.1.0"
 edition = "2021"
+rust-version = "1.85"
+resolver = "3"
 description = "Cross-platform isolated deterministic job execution engine for CronForge Control Plane (Linux, macOS, Windows — JobExecutionContract v1.0)"
 license = "Apache-2.0"
 

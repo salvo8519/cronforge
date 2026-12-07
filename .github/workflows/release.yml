@@ -49,7 +49,7 @@ jobs:
 
       - name: Build native rust-runner.exe
         working-directory: rust-runner
-        run: cargo build --release
+        run: cargo build --locked --release
 
       - name: Install build dependencies (reproducible lockfile)
         run: npm ci
@@ -145,7 +145,7 @@ jobs:
 
       - name: Build native rust-runner (${{ matrix.rust_target }})
         working-directory: rust-runner
-        run: cargo build --release --target ${{ matrix.rust_target }}
+        run: cargo build --locked --release --target ${{ matrix.rust_target }}
 
       - name: Install build dependencies (reproducible lockfile)
         run: npm ci
@@ -240,7 +240,7 @@ jobs:
 
       - name: Build native rust-runner (linux-x64)
         working-directory: rust-runner
-        run: cargo build --release
+        run: cargo build --locked --release
 
       - name: Install build dependencies (reproducible lockfile)
         run: npm ci
