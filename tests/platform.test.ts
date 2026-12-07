@@ -729,3 +729,17 @@ test('Phase 6 Security Hardening: cross-agent ownership, malformed cookies, syml
 
 
 
+
+test('Seeded sandbox policy uses the single source of default container images', async () => {
+  const { DEFAULT_SANDBOX_IMAGES } = await import('../server/types.js');
+  const platform = createTestPlatform();
+  try {
+    const policy = platform.store.getSetting<{ defaultImages: Record<string, string> }>('sandbox_policy', {
+      defaultImages: {},
+    });
+    assert.deepEqual(policy.defaultImages, { ...DEFAULT_SANDBOX_IMAGES });
+    assert.equal(DEFAULT_SANDBOX_IMAGES.node, 'node:26-slim');
+  } finally {
+    platform.close();
+  }
+});

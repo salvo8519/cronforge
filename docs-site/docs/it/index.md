@@ -149,7 +149,7 @@ Oltre alla semplicità d'uso da ERP, CronForge è progettato come un **sistema d
   </div>
 </div>
 
-- **Stack**: TypeScript (strict), React 19 + Tailwind CSS 4 (interfaccia ERP bilingue IT/EN), Node.js 22 + Express 4, Rust PGID / Job Object Runner opzionale.
+- **Stack**: TypeScript (strict), React 19 + Tailwind CSS 4 (interfaccia ERP bilingue IT/EN), Node.js 26 LTS + Express 4, Rust PGID / Job Object Runner opzionale.
 - **Persistenza e Scalabilità**: SQLite WAL (default) / PostgreSQL 16 HA, NATS JetStream, Deuxfleurs Garage S3 (`SigV4`), adapter REST Kafka/Redpanda.
 - **API e Osservabilità**: Specifica **OpenAPI 3.1** bilingue + explorer interattivo **Scalar** (`/api/docs`), metriche Prometheus `/metrics`, tracing distribuito OpenTelemetry W3C OTLP.
 - **Qualità e Verifica**: 43/43 test automatizzati che coprono calendari festivi e misfire, connettori live SFTP/SMTP/Archivi, test chaos di failover HA, benchmark di carico e regressioni PoC di sicurezza.

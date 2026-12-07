@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ALL_PERMISSIONS } from './types.js';
+import { ALL_PERMISSIONS, DEFAULT_SANDBOX_IMAGES } from './types.js';
 
 export const JOB_RUNTIMES = [
   'bash',
@@ -315,10 +315,10 @@ export const sandboxPolicySchema = z.object({
   defaultIsolation: z.enum(['local', 'docker']).default('local'),
   defaultImages: z
     .object({
-      bash: z.string().trim().min(1).max(256).default('alpine:3.20'),
-      python3: z.string().trim().min(1).max(256).default('python:3.12-slim'),
-      node: z.string().trim().min(1).max(256).default('node:22-slim'),
-      powershell: z.string().trim().min(1).max(256).default('mcr.microsoft.com/powershell:lts-alpine-3.20'),
+      bash: z.string().trim().min(1).max(256).default(DEFAULT_SANDBOX_IMAGES.bash),
+      python3: z.string().trim().min(1).max(256).default(DEFAULT_SANDBOX_IMAGES.python3),
+      node: z.string().trim().min(1).max(256).default(DEFAULT_SANDBOX_IMAGES.node),
+      powershell: z.string().trim().min(1).max(256).default(DEFAULT_SANDBOX_IMAGES.powershell),
     })
     .optional(),
   defaultMemoryMb: z.coerce.number().int().min(64).max(16384).default(256),

@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 env:
-  NODE_DIST_VERSION: '22.14.0'
+  NODE_DIST_VERSION: '26.14.0'
 
 jobs:
   resolve-version:
@@ -43,7 +43,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -54,7 +54,7 @@ jobs:
       - name: Install build dependencies (reproducible lockfile)
         run: npm ci
 
-      - name: Download & verify private Node.js 22 Windows x64 runtime
+      - name: Download & verify private Node.js 26 Windows x64 runtime
         shell: pwsh
         run: |
           $ver = $env:NODE_DIST_VERSION
@@ -137,7 +137,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -150,7 +150,7 @@ jobs:
       - name: Install build dependencies (reproducible lockfile)
         run: npm ci
 
-      - name: Download & verify private Node.js 22 macOS (${{ matrix.node_arch }}) runtime
+      - name: Download & verify private Node.js 26 macOS (${{ matrix.node_arch }}) runtime
         run: |
           TAR="node-v${NODE_DIST_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz"
           curl -fsSLO "https://nodejs.org/dist/v${NODE_DIST_VERSION}/${TAR}"
@@ -234,7 +234,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -245,7 +245,7 @@ jobs:
       - name: Install build dependencies (reproducible lockfile)
         run: npm ci
 
-      - name: Download & verify private Node.js 22 Linux x64 runtime
+      - name: Download & verify private Node.js 26 Linux x64 runtime
         run: |
           TAR="node-v${NODE_DIST_VERSION}-linux-x64.tar.xz"
           curl -fsSLO "https://nodejs.org/dist/v${NODE_DIST_VERSION}/${TAR}"

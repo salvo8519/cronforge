@@ -23,7 +23,7 @@ export type ScriptOnlyRuntime = 'bash' | 'python3' | 'node' | 'powershell';
 export const DEFAULT_IMAGES: Record<ScriptOnlyRuntime, string> = {
   bash: 'alpine:3.20',
   python3: 'python:3.12-slim',
-  node: 'node:22-slim',
+  node: 'node:26-slim',
   powershell: 'mcr.microsoft.com/powershell:lts-alpine-3.20',
 };
 
@@ -172,7 +172,7 @@ print(json.dumps({
     cron: '*/30 * * * *',
     isolationMode: 'local',
     networkMode: 'bridge',
-    recommendedImage: 'node:22-slim',
+    recommendedImage: 'node:26-slim',
     requiredSecrets: ['APP_ENV', 'BACKUP_BUCKET_TOKEN'],
     body: `const targetUrl = process.env.TARGET_API_URL || '';
 const token = process.env.BACKUP_BUCKET_TOKEN || '';

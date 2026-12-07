@@ -944,7 +944,7 @@ export function SecurityPage({
                     }
                     className="w-full px-3 py-2 text-xs font-mono rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]"
                   >
-                    <option value="local-node">local-node (Node 22 Sandbox)</option>
+                    <option value="local-node">local-node (Node 26 Sandbox)</option>
                     <option value="rust-runner">rust-runner (Rust PGID / Win Job Objects)</option>
                   </select>
                 </div>

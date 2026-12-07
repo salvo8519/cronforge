@@ -8,7 +8,7 @@ the [README](./README.md) and the [documentation portal](https://salvo8519.githu
 
 CronForge is a self-hosted control plane for recurring business and IT automations: scheduled
 jobs with holiday calendars, multi-step workflows (DAG), live logs, an encrypted secrets Vault,
-RBAC and a tamper-evident audit log. One Node.js 22 process serves the Express API and the React
+RBAC and a tamper-evident audit log. One Node.js 26 process serves the Express API and the React
 19 UI; storage is SQLite by default or PostgreSQL for HA; jobs run through the Node executor or
 the native `rust-runner`. Licence: Apache 2.0.
 
@@ -36,7 +36,7 @@ product's Remote Agents (outbound-only workers for private networks), not AI cod
 
 ## Commands
 
-Requirements: Node.js 22 and npm 10. Rust stable only for `rust-runner/`. Python with
+Requirements: Node.js 26 (LTS) and npm 10 or later. Rust stable only for `rust-runner/`. Python with
 `zensical` only for the docs portal. Docker only for the Compose stacks.
 
 Set up and run:
