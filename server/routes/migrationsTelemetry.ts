@@ -12,6 +12,7 @@ import {
   telemetryConfigSchema,
   validateWithZod,
   workerQueueConfigSchema,
+  routeParam,
 } from '../validation.js';
 import type { XcomService } from '../xcom.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
@@ -215,12 +216,12 @@ export function registerMigrationsTelemetryAndXcomRoutes(
 
   // ==================== WORKFLOW DAG XCOM (TYPED ARTIFACTS) ====================
   app.get('/api/v1/workflows/:workflowRunId/xcom', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
-    const items = xcom.listByWorkflow(req.params.workflowRunId);
+    const items = xcom.listByWorkflow(routeParam(req, 'workflowRunId'));
     h.sendOk(req, res, items, { total: items.length });
   });
 
   app.get('/api/v1/runs/:runId/xcom', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
-    const items = xcom.listByRun(req.params.runId);
+    const items = xcom.listByRun(routeParam(req, 'runId'));
     h.sendOk(req, res, items, { total: items.length });
   });
 }

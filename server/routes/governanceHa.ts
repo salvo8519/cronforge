@@ -7,7 +7,7 @@ import type { JobExecutor } from '../executor.js';
 import type { RetentionService } from '../retention.js';
 import type { CronScheduler } from '../scheduler.js';
 import type { SecurityEndpointsConfig } from '../types.js';
-import { retentionPolicySchema, securityEndpointsSchema, validateWithZod } from '../validation.js';
+import { retentionPolicySchema, securityEndpointsSchema, validateWithZod, routeParam } from '../validation.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
 
 export const DEFAULT_SECURITY_ENDPOINTS: SecurityEndpointsConfig = {
@@ -69,7 +69,7 @@ export function registerGovernanceAndHaRoutes(
     h.requirePermission('security:write'),
     (req, res) => {
       try {
-        const result = backups.restoreSnapshot(req.params.backupId, {
+        const result = backups.restoreSnapshot(routeParam(req, 'backupId'), {
           id: req.actor!.id,
           email: req.actor!.email,
           ip: req.ip,

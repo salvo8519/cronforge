@@ -16,6 +16,7 @@ import {
   sandboxPolicySchema,
   validateWithZod,
   workerQueueConfigSchema,
+  routeParam,
 } from '../validation.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
 
@@ -251,7 +252,7 @@ export function registerSecurityAdminRoutes(
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
-    const existing = store.db.prepare('SELECT * FROM allowed_mounts WHERE id = ?').get(req.params.mountId) as
+    const existing = store.db.prepare('SELECT * FROM allowed_mounts WHERE id = ?').get(routeParam(req, 'mountId')) as
       | Record<string, unknown>
       | undefined;
     if (!existing) {
@@ -262,22 +263,22 @@ export function registerSecurityAdminRoutes(
     const accessMode = parsed.data.accessMode ?? String(existing.access_mode);
     store.db
       .prepare('UPDATE allowed_mounts SET enabled = ?, access_mode = ? WHERE id = ?')
-      .run(enabled, accessMode, req.params.mountId);
+      .run(enabled, accessMode, routeParam(req, 'mountId'));
     store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'ALLOWED_MOUNT_UPDATED',
       resourceType: 'allowed_mount',
-      resourceId: req.params.mountId,
+      resourceId: routeParam(req, 'mountId'),
       details: { enabled: Boolean(enabled), accessMode },
       ipAddress: req.ip,
     });
-    const updated = store.db.prepare('SELECT * FROM allowed_mounts WHERE id = ?').get(req.params.mountId) as Record<string, unknown>;
+    const updated = store.db.prepare('SELECT * FROM allowed_mounts WHERE id = ?').get(routeParam(req, 'mountId')) as Record<string, unknown>;
     h.sendOk(req, res, mapAllowedMountRow(updated));
   });
 
   app.delete('/api/v1/security/mounts/:mountId', h.authenticate, h.requirePermission('security:write'), (req, res) => {
-    const resDel = store.db.prepare('DELETE FROM allowed_mounts WHERE id = ?').run(req.params.mountId);
+    const resDel = store.db.prepare('DELETE FROM allowed_mounts WHERE id = ?').run(routeParam(req, 'mountId'));
     if (Number(resDel.changes) === 0) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Mount not found');
       return;
@@ -287,7 +288,7 @@ export function registerSecurityAdminRoutes(
       actorEmail: req.actor!.email,
       action: 'ALLOWED_MOUNT_DELETED',
       resourceType: 'allowed_mount',
-      resourceId: req.params.mountId,
+      resourceId: routeParam(req, 'mountId'),
       ipAddress: req.ip,
     });
     h.sendOk(req, res, { deleted: true });
@@ -310,7 +311,7 @@ export function registerSecurityAdminRoutes(
 
   app.post('/api/v1/security/backups/:backupId/verify', h.authenticate, h.requirePermission('security:read'), (req, res) => {
     try {
-      const verification = backups.verifySnapshot(req.params.backupId);
+      const verification = backups.verifySnapshot(routeParam(req, 'backupId'));
       h.sendOk(req, res, verification);
     } catch (err) {
       h.sendErr(req, res, 404, 'NOT_FOUND', err instanceof Error ? err.message : 'Verification failed');

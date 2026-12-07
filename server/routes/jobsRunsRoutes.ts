@@ -25,6 +25,7 @@ import {
   jobUpdateSchema,
   schedulerStateSchema,
   validateWithZod,
+  routeParam,
 } from '../validation.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
 
@@ -313,7 +314,7 @@ export function registerJobsRunsAndDlqRoutes(
   });
 
   app.put('/api/v1/jobs/:jobId', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
-    const existing = executor.getJobById(req.params.jobId);
+    const existing = executor.getJobById(routeParam(req, 'jobId'));
     if (!existing) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Job not found');
       return;
@@ -470,7 +471,7 @@ export function registerJobsRunsAndDlqRoutes(
   });
 
   app.post('/api/v1/jobs/:jobId/toggle', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
-    const job = executor.getJobById(req.params.jobId);
+    const job = executor.getJobById(routeParam(req, 'jobId'));
     if (!job) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Job not found');
       return;
@@ -500,7 +501,7 @@ export function registerJobsRunsAndDlqRoutes(
   });
 
   app.post('/api/v1/jobs/:jobId/clone', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
-    const source = executor.getJobById(req.params.jobId);
+    const source = executor.getJobById(routeParam(req, 'jobId'));
     if (!source) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Job not found');
       return;
@@ -575,7 +576,7 @@ export function registerJobsRunsAndDlqRoutes(
   });
 
   app.delete('/api/v1/jobs/:jobId', h.authenticate, h.requirePermission('jobs:delete'), (req, res) => {
-    const job = executor.getJobById(req.params.jobId);
+    const job = executor.getJobById(routeParam(req, 'jobId'));
     if (!job) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Job not found');
       return;
@@ -596,7 +597,7 @@ export function registerJobsRunsAndDlqRoutes(
   app.get('/api/v1/jobs/:jobId/versions', h.authenticate, h.requirePermission('jobs:read'), (req, res) => {
     const rows = store.db
       .prepare('SELECT * FROM job_versions WHERE job_id = ? ORDER BY version DESC')
-      .all(req.params.jobId) as Array<Record<string, unknown>>;
+      .all(routeParam(req, 'jobId')) as Array<Record<string, unknown>>;
     h.sendOk(
       req,
       res,
@@ -620,7 +621,7 @@ export function registerJobsRunsAndDlqRoutes(
       return;
     }
     const targetVersion = parsed.data.version;
-    const job = executor.getJobById(req.params.jobId);
+    const job = executor.getJobById(routeParam(req, 'jobId'));
     if (!job) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Job not found');
       return;
@@ -673,7 +674,7 @@ export function registerJobsRunsAndDlqRoutes(
     }
     try {
       const trigger = req.actor!.type === 'api_key' ? 'API' : 'MANUAL';
-      const run = await executor.triggerJob(req.params.jobId, {
+      const run = await executor.triggerJob(routeParam(req, 'jobId'), {
         trigger,
         dryRun: Boolean(parsed.data.dryRun),
         envOverrides: parsed.data.envOverrides ?? {},
@@ -830,7 +831,7 @@ export function registerJobsRunsAndDlqRoutes(
 
   app.get('/api/v1/runs/:runId/logs', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
     try {
-      const run = executor.getRunById(req.params.runId);
+      const run = executor.getRunById(routeParam(req, 'runId'));
       if (!run) {
         h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
         return;
@@ -873,7 +874,7 @@ export function registerJobsRunsAndDlqRoutes(
   });
 
   app.get('/api/v1/runs/:runId/stream', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
-    const run = executor.getRunById(req.params.runId);
+    const run = executor.getRunById(routeParam(req, 'runId'));
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
@@ -941,7 +942,7 @@ export function registerJobsRunsAndDlqRoutes(
   });
 
   app.post('/api/v1/runs/:runId/kill', h.authenticate, h.requirePermission('runs:kill'), (req, res) => {
-    const killed = executor.killRun(req.params.runId);
+    const killed = executor.killRun(routeParam(req, 'runId'));
     if (!killed) {
       h.sendErr(req, res, 404, 'RUN_NOT_ACTIVE', 'Run is not currently active');
       return;
@@ -951,10 +952,10 @@ export function registerJobsRunsAndDlqRoutes(
       actorEmail: req.actor!.email,
       action: 'RUN_KILLED',
       resourceType: 'job_run',
-      resourceId: req.params.runId,
+      resourceId: routeParam(req, 'runId'),
       ipAddress: req.ip,
     });
-    h.sendOk(req, res, { runId: req.params.runId, killed: true });
+    h.sendOk(req, res, { runId: routeParam(req, 'runId'), killed: true });
   });
 
   // ==================== DLQ & REPLAY ====================
@@ -994,7 +995,7 @@ export function registerJobsRunsAndDlqRoutes(
     }
     const row = store.db
       .prepare('SELECT id, job_id, env_overrides_json FROM job_dlq WHERE id = ?')
-      .get(req.params.dlqId) as { id: string; job_id: string; env_overrides_json: string } | undefined;
+      .get(routeParam(req, 'dlqId')) as { id: string; job_id: string; env_overrides_json: string } | undefined;
 
     if (!row) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'DLQ entry not found');

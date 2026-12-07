@@ -94,7 +94,8 @@ async function boot() {
         },
       })
     );
-    app.get('*', (req, res, next) => {
+    // Express 5 (path-to-regexp v8) needs a named wildcard; '/{*splat}' also matches '/'.
+    app.get('/{*splat}', (req, res, next) => {
       if (req.path.startsWith('/api/') || req.path === '/metrics') {
         next();
         return;

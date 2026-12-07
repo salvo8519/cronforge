@@ -4,7 +4,7 @@ import type { JobExecutor } from '../executor.js';
 import type { GarageStorageService } from '../garageStorage.js';
 import type { JetStreamMeshService } from '../jetstream.js';
 import type { RunLogBatcher } from '../logBatcher.js';
-import { garageStorageConfigSchema, validateWithZod } from '../validation.js';
+import { garageStorageConfigSchema, validateWithZod, routeParam } from '../validation.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
 
 export function registerHighScaleRoutes(
@@ -105,7 +105,7 @@ export function registerHighScaleRoutes(
   // ==================== FULL RUN LOG DOWNLOAD (GARAGE S3 OR DB) ====================
   app.get('/api/v1/runs/:runId/logs/download', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
     try {
-      const run = executor.getRunById(req.params.runId);
+      const run = executor.getRunById(routeParam(req, 'runId'));
       if (!run) {
         h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
         return;
