@@ -387,9 +387,9 @@ export class ControlPlaneDb {
     }
     if (!this.db.prepare('SELECT 1 FROM system_settings WHERE key = ?').get('distribution')) {
       this.setSetting('distribution', {
-        githubRepo: 'cronforge/cronforge',
+        githubRepo: 'salvo8519/cronforge',
         releaseTag: 'v1.1.0',
-        dockerImage: 'ghcr.io/cronforge/cronforge:latest',
+        dockerImage: 'ghcr.io/salvo8519/cronforge:latest',
         defaultControlPlanePort: 3000,
         defaultInstallMode: 'full',
       });

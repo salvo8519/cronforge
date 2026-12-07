@@ -2,6 +2,12 @@
   "name": "cronforge",
   "private": true,
   "version": "1.0.0",
+  "description": "Self-hosted enterprise automation and job orchestration control plane with holiday calendars, live SSE logs, AES-256-GCM Vault, RBAC, and SHA-256/Merkle audit trails.",
+  "homepage": "https://salvo8519.github.io/cronforge/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/salvo8519/cronforge.git"
+  },
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -49,5 +55,8 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "@types/express": "^4.17.21"
+  },
+  "overrides": {
+    "minimatch": "^11.0.11"
   }
 }

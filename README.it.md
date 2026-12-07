@@ -14,6 +14,7 @@
 </p>
 
 <p>
+  <a href="https://github.com/salvo8519/cronforge/actions/workflows/ci.yml"><img src="https://github.com/salvo8519/cronforge/actions/workflows/ci.yml/badge.svg" alt="CronForge CI" /></a>
   <a href="https://salvo8519.github.io/cronforge/it/"><img src="https://img.shields.io/badge/docs-EN%20%C2%B7%20IT-1D4ED8?style=flat" alt="Documentazione EN · IT" /></a>
   <a href="https://salvo8519.github.io/cronforge/scalar.html"><img src="https://img.shields.io/badge/API-OpenAPI_3.1_%C2%B7_Scalar-2563EB?style=flat" alt="OpenAPI 3.1 Scalar" /></a>
   <a href="#benchmark-verificati-e-suite-di-test-automatizzati"><img src="https://img.shields.io/badge/test-43_superati-2EA043?style=flat" alt="Test 43 superati" /></a>
@@ -21,7 +22,7 @@
 </p>
 
 <p>
-  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.x-1E3A5F?style=flat&logo=typescript&logoColor=white" alt="TypeScript" /></a>
+  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-Strict-1E3A5F?style=flat&logo=typescript&logoColor=white" alt="TypeScript Strict" /></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-22+-1E3A5F?style=flat&logo=nodedotjs&logoColor=white" alt="Node.js 22+" /></a>
   <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19-1E3A5F?style=flat&logo=react&logoColor=61DAFB" alt="React 19" /></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/runner-Rust_PGID-1E3A5F?style=flat&logo=rust&logoColor=white" alt="Rust PGID Runner" /></a>
@@ -364,7 +365,7 @@ docker compose -f docker-compose.highscale.yml up -d --build
 ├── src/
 │   ├── App.tsx                  # Shell ERP Control Plane (Operazioni / Governance / Sicurezza)
 │   ├── pages/                   # Dashboard, Job, Schedule, Esecuzioni, Fallimenti, Vault, Ruoli, Sicurezza, Audit
-│   └── components/              # Componenti modulari governance, sicurezza, distribuzione e UI
+│   └── components/              # Componenti modulari governance, sicurezza, schedule, log e UI
 ├── docs-site/                   # Portale Documentazione bilingue (EN/IT) + explorer Scalar statico
 ├── scripts/
 │   ├── sync-docs.ts             # Motore di sincronizzazione codice → Markdown e OpenAPI

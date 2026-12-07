@@ -64,9 +64,9 @@ export function registerSecurityAdminRoutes(
       backups: backups.listBackups(),
       kmsMode: store.kmsConfig.isEphemeralDevKey ? 'ephemeral-dev' : 'env-master-key',
       distribution: store.getSetting('distribution', {
-        githubRepo: 'cronforge/cronforge',
+        githubRepo: 'salvo8519/cronforge',
         releaseTag: 'v1.1.0',
-        dockerImage: 'ghcr.io/cronforge/cronforge:latest',
+        dockerImage: 'ghcr.io/salvo8519/cronforge:latest',
         defaultControlPlanePort: 3000,
         defaultInstallMode: 'full',
       }),
@@ -78,9 +78,9 @@ export function registerSecurityAdminRoutes(
       req,
       res,
       store.getSetting('distribution', {
-        githubRepo: 'cronforge/cronforge',
+        githubRepo: 'salvo8519/cronforge',
         releaseTag: 'v1.1.0',
-        dockerImage: 'ghcr.io/cronforge/cronforge:latest',
+        dockerImage: 'ghcr.io/salvo8519/cronforge:latest',
         defaultControlPlanePort: 3000,
         defaultInstallMode: 'full',
       })

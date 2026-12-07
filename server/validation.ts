@@ -286,7 +286,7 @@ export const distributionConfigSchema = z.object({
     .string()
     .trim()
     .regex(/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/, 'GitHub repository must match owner/repo format')
-    .default('cronforge/cronforge'),
+    .default('salvo8519/cronforge'),
   releaseTag: z.string().trim().min(1).max(64).default('v1.1.0'),
   dockerImage: z.string().trim().min(1).max(256).optional(),
   defaultControlPlanePort: z.coerce.number().int().min(1024).max(65535).default(3000),
