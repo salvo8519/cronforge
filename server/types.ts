@@ -231,6 +231,17 @@ export interface ClusterLeaseStatus {
   dialect: 'sqlite' | 'postgres';
 }
 
+/**
+ * Default container images per script runtime for Docker isolation. Single source for the seeded
+ * sandbox policy, the policy defaults and the executor fallback.
+ */
+export const DEFAULT_SANDBOX_IMAGES = {
+  bash: 'alpine:3.20',
+  python3: 'python:3.12-slim',
+  node: 'node:26-slim',
+  powershell: 'mcr.microsoft.com/powershell:lts-alpine-3.20',
+} as const;
+
 export const ALL_PERMISSIONS = [
   'jobs:read',
   'jobs:write',

@@ -1,6 +1,6 @@
 ; ============================================================================
 ; CronForge Windows x64 Guided Installer (Inno Setup 6)
-; Zero prerequisites required (bundles private Node.js 22 runtime + rust-runner)
+; Zero prerequisites required (bundles private Node.js 26 runtime + rust-runner)
 ; ============================================================================
 
 #ifndef AppVersion
@@ -83,7 +83,7 @@ Name: "agent"; Description: "{cm:CompAgent}"
 Name: "controlplane"; Description: "{cm:CompControlPlane}"
 
 [Components]
-Name: "core"; Description: "CronForge Core Runtime (Node 22 + Native Connectors + Rust Runner)"; Types: full agent controlplane; Flags: fixed
+Name: "core"; Description: "CronForge Core Runtime (Node 26 + Native Connectors + Rust Runner)"; Types: full agent controlplane; Flags: fixed
 Name: "controlplane"; Description: "Control Plane Web Console & Scheduler"; Types: full controlplane
 Name: "agent"; Description: "Remote On-Prem Agent Worker"; Types: full agent
 

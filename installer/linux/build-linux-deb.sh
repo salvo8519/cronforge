@@ -65,7 +65,7 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: CronForge Automation <ops@cronforge.io>
 Description: CronForge Enterprise Control Plane & On-Prem Agent
- Self-contained automation platform with bundled private Node.js 22 runtime,
+ Self-contained automation platform with bundled private Node.js 26 runtime,
  zero-Python native connectors (Files/Zip, SFTP, SMTP Email), and native Rust runner.
 EOF
 

@@ -7,7 +7,7 @@ import { type JobExecutor, mapAllowedMountRow } from '../executor.js';
 import type { KmsService } from '../kms.js';
 import { validateAllowedMountPaths, validateContainerImageName } from '../security.js';
 import type { TelemetryService } from '../telemetry.js';
-import type { AgentTransportStrategy } from '../types.js';
+import { DEFAULT_SANDBOX_IMAGES, type AgentTransportStrategy } from '../types.js';
 import {
   allowedMountCreateSchema,
   allowedMountPatchSchema,
@@ -40,12 +40,7 @@ export function registerSecurityAdminRoutes(
       workerQueue: agentTransport.getWorkerConfig(),
       sandboxPolicy: store.getSetting('sandbox_policy', {
         defaultIsolation: 'local',
-        defaultImages: {
-          bash: 'alpine:3.20',
-          python3: 'python:3.12-slim',
-          node: 'node:22-slim',
-          powershell: 'mcr.microsoft.com/powershell:lts-alpine-3.20',
-        },
+        defaultImages: { ...DEFAULT_SANDBOX_IMAGES },
         defaultMemoryMb: 256,
         defaultCpuLimit: 0.5,
         defaultNetworkMode: 'none',
@@ -176,12 +171,10 @@ export function registerSecurityAdminRoutes(
     }
     const body = parsed.data;
     try {
-      const bashImg = validateContainerImageName(body.defaultImages?.bash ?? 'alpine:3.20');
-      const pyImg = validateContainerImageName(body.defaultImages?.python3 ?? 'python:3.12-slim');
-      const nodeImg = validateContainerImageName(body.defaultImages?.node ?? 'node:22-slim');
-      const pwshImg = validateContainerImageName(
-        body.defaultImages?.powershell ?? 'mcr.microsoft.com/powershell:lts-alpine-3.20'
-      );
+      const bashImg = validateContainerImageName(body.defaultImages?.bash ?? DEFAULT_SANDBOX_IMAGES.bash);
+      const pyImg = validateContainerImageName(body.defaultImages?.python3 ?? DEFAULT_SANDBOX_IMAGES.python3);
+      const nodeImg = validateContainerImageName(body.defaultImages?.node ?? DEFAULT_SANDBOX_IMAGES.node);
+      const pwshImg = validateContainerImageName(body.defaultImages?.powershell ?? DEFAULT_SANDBOX_IMAGES.powershell);
       const policy = {
         defaultIsolation: body.defaultIsolation,
         defaultImages: { bash: bashImg, python3: pyImg, node: nodeImg, powershell: pwshImg },

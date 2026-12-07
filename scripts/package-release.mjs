@@ -6,7 +6,7 @@
  *  - Prebuilt Control Plane UI (dist/)
  *  - Compiled standalone ESM bundles: app/control-plane.mjs & app/agent-worker.mjs (no tsx/tsc needed)
  *  - Minimal runtime package.json (only production server/connector dependencies)
- *  - Optional embedded private Node.js 22 runtime binary (--node-bin)
+ *  - Optional embedded private Node.js 26 runtime binary (--node-bin)
  *  - Optional compiled native rust-runner binary (--rust-bin)
  *  - Official CronForge brand icons (.ico, .png, .svg)
  *  - OS launchers (start-control-plane.{sh,cmd,ps1}, launch-desktop.vbs, start-agent.{sh,cmd,ps1})
@@ -74,14 +74,14 @@ fs.mkdirSync(path.join(outDir, 'data'), { recursive: true });
 fs.mkdirSync(path.join(outDir, 'assets'), { recursive: true });
 
 // 2. Compile TypeScript Control Plane & Agent into standalone ESM JS bundles
-console.log('[CronForge Packager] Compiling standalone Node 22 bundles (Control Plane + Remote Agent)...');
+console.log('[CronForge Packager] Compiling standalone Node 26 bundles (Control Plane + Remote Agent)...');
 await esbuild({
   entryPoints: [path.join(root, 'server.ts')],
   outfile: path.join(outDir, 'app', 'control-plane.mjs'),
   bundle: true,
   platform: 'node',
   format: 'esm',
-  target: 'node22',
+  target: 'node26',
   packages: 'external',
   sourcemap: false,
 });
@@ -92,7 +92,7 @@ await esbuild({
   bundle: true,
   platform: 'node',
   format: 'esm',
-  target: 'node22',
+  target: 'node26',
   packages: 'external',
   sourcemap: false,
 });
@@ -164,7 +164,7 @@ for (const [srcRel, dstRel] of assetFiles) {
   }
 }
 
-// 6. Embed private portable Node.js 22 runtime if supplied
+// 6. Embed private portable Node.js 26 runtime if supplied
 let bundledNode = false;
 if (opts.nodeBin) {
   const resolvedNode = path.resolve(root, opts.nodeBin);
@@ -194,7 +194,7 @@ if (fs.existsSync(rustBinSrc)) {
   bundledRust = true;
   console.log(`[CronForge Packager] Embedded native rust-runner: bin/${rustBinName}`);
 } else {
-  console.log('[CronForge Packager] rust-runner binary not present; using built-in Node 22 sandbox.');
+  console.log('[CronForge Packager] rust-runner binary not present; using built-in Node 26 sandbox.');
 }
 
 // 8. Generate OS-native launchers (always prefer private ./runtime/node first)

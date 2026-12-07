@@ -12,6 +12,7 @@ import {
 import { getNextCronRuns } from './cron.js';
 import {
   ALL_PERMISSIONS,
+  DEFAULT_SANDBOX_IMAGES,
   type BlackoutWindow,
   type HolidayCalendarId,
   type MisfirePolicy,
@@ -365,12 +366,7 @@ export class ControlPlaneDb {
     if (!this.db.prepare('SELECT 1 FROM system_settings WHERE key = ?').get('sandbox_policy')) {
       this.setSetting('sandbox_policy', {
         defaultIsolation: 'local',
-        defaultImages: {
-          bash: 'alpine:3.20',
-          python3: 'python:3.12-slim',
-          node: 'node:22-slim',
-          powershell: 'mcr.microsoft.com/powershell:lts-alpine-3.20',
-        },
+        defaultImages: { ...DEFAULT_SANDBOX_IMAGES },
         defaultMemoryMb: 256,
         defaultCpuLimit: 0.5,
         defaultNetworkMode: 'none',

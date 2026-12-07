@@ -14,6 +14,7 @@ import { executeNativeConnector, isNativeConnectorRuntime } from './nativeConnec
 import type { ResultDeliveryService } from './resultDelivery.js';
 import { assertSafeOutboundUrl, validateContainerImageName } from './security.js';
 import { formatTraceparent, generateSpanId, generateTraceId, type TelemetryService } from './telemetry.js';
+import { DEFAULT_SANDBOX_IMAGES } from './types.js';
 import type {
   AllowedMountRecord,
   ContainerNetworkMode,
@@ -41,12 +42,7 @@ export interface ContainerRuntimeStatus {
 
 type ScriptRuntime = 'bash' | 'python3' | 'node' | 'powershell';
 
-const DEFAULT_CONTAINER_IMAGES: Record<ScriptRuntime, string> = {
-  bash: 'alpine:3.20',
-  python3: 'python:3.12-slim',
-  node: 'node:22-slim',
-  powershell: 'mcr.microsoft.com/powershell:lts-alpine-3.20',
-};
+const DEFAULT_CONTAINER_IMAGES: Record<ScriptRuntime, string> = DEFAULT_SANDBOX_IMAGES;
 
 const RUNTIME_MAP: Record<
   ScriptRuntime,

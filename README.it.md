@@ -23,7 +23,7 @@
 
 <p>
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-Strict-1E3A5F?style=flat&logo=typescript&logoColor=white" alt="TypeScript Strict" /></a>
-  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-22+-1E3A5F?style=flat&logo=nodedotjs&logoColor=white" alt="Node.js 22+" /></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-26_LTS-1E3A5F?style=flat&logo=nodedotjs&logoColor=white" alt="Node.js 26 LTS" /></a>
   <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19-1E3A5F?style=flat&logo=react&logoColor=61DAFB" alt="React 19" /></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/runner-Rust_PGID-1E3A5F?style=flat&logo=rust&logoColor=white" alt="Rust PGID Runner" /></a>
   <a href="https://www.postgresql.org/"><img src="https://img.shields.io/badge/storage-SQLite_%7C_PostgreSQL_HA-1E3A5F?style=flat" alt="SQLite e PostgreSQL HA" /></a>
@@ -161,7 +161,7 @@ Oltre alla chiarezza della sua interfaccia in stile ERP, CronForge è progettato
 | Dimensione | Dettagli Implementativi |
 |---|---|
 | **Control Plane Frontend** | React 19, TypeScript (strict), Tailwind CSS 4, sidebar ERP collassabile a 3 pilastri (**Operazioni**, **Governance**, **Sicurezza**), UI bilingue (`EN`/`IT`), drawer log live SSE, canvas visuale DAG, Command Palette `⌘K`. |
-| **Backend e API** | Node.js 22+, Express 4, router modulari per dominio (`server/routes/*`), validazione runtime Zod, envelope JSON versionato v1, specifica bilingue **OpenAPI 3.1** + explorer interattivo **Scalar** (`/api/docs`). |
+| **Backend e API** | Node.js 26 LTS, Express 4, router modulari per dominio (`server/routes/*`), validazione runtime Zod, envelope JSON versionato v1, specifica bilingue **OpenAPI 3.1** + explorer interattivo **Scalar** (`/api/docs`). |
 | **Persistenza e Migrazioni** | Layer SQL dual-dialect (**SQLite WAL** di default + adapter **PostgreSQL 16 HA**) con migrazioni versionate con checksum SHA-256 e leader election HA. |
 | **Esecuzione e Connettori** | Executor multi-runtime (`Bash`, `Python`, `Node.js`, `PowerShell`, `HTTP`, container effimeri `Docker/Podman`, connettori nativi `SFTP`, `SMTP`, `ZIP/TAR.GZ`), **Rust PGID / Job Object Runner** opzionale, Remote Agent outbound (`NATS JetStream` / `HTTPS-SSE`). |
 | **Integrazione Asincrona e Storage** | Macchina a stati Pull + ACK `cronforge.result.v1`, offload log e artefatti Claim-Check su **Deuxfleurs Garage S3** (`SigV4`), Transactional Outbox, Regole di Transizione di Stato, EventSink pluggable NATS / Kafka REST. |
@@ -294,7 +294,7 @@ npm run docs:build  # Genera il portale statico bilingue (EN + IT + Scalar) in d
 ## Avvio Rapido (Sviluppo Locale)
 
 ### Prerequisiti
-- **Node.js 22+** e **npm 10+**
+- **Node.js 26 LTS** e **npm 10+**
 - *(Opzionale)* **Docker** per eseguire la sandbox locale SFTP/Email (`dev-tools`) o il cluster ad Alta Disponibilità
 - *(Opzionale)* **Toolchain Rust** per compilare il binario nativo `rust-runner`
 
