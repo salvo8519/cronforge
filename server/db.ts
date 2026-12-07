@@ -31,6 +31,7 @@ export const SEED_JOB_IDS = {
   apiSync: '11111111-1111-4111-8111-111111111106',
   sftpPartnerSync: '11111111-1111-4111-8111-111111111107',
   weeklyEmailReport: '11111111-1111-4111-8111-111111111108',
+  erpBatchSync: '11111111-1111-4111-8111-111111111109',
 } as const;
 
 export interface DatabaseAdapter {
@@ -833,6 +834,40 @@ console.log('[API Sync] Sincronizzazione completata con stato HTTP', res.status)
             null,
             2
           ),
+        },
+        {
+          id: SEED_JOB_IDS.erpBatchSync,
+          name: 'Sync Contabile ERP e Quadratura Batch',
+          slug: 'sync-contabile-erp-quadratura-batch',
+          description:
+            'Pipeline batch multi-step: estrae le registrazioni giornaliere dall’ERP, verifica la quadratura IVA, genera il pacchetto archivio e valida il checksum SHA-256 con output live progressivo.',
+          tags: ['erp', 'contabilita', 'batch', 'live'],
+          runtime: 'bash',
+          status: 'ACTIVE',
+          cronExpression: '*/10 * * * *',
+          timezone: 'Europe/Rome',
+          timeoutSeconds: 90,
+          maxRetries: 1,
+          retryBackoffSec: 10,
+          concurrencyPolicy: 'FORBID_OVERLAP',
+          misfirePolicy: 'SKIP',
+          misfireGraceSec: 120,
+          holidayCalendar: 'IT',
+          blackoutWindows: [],
+          expectedExitCode: 0,
+          secretKeys: ['APP_ENV'],
+          scriptBody: `#!/usr/bin/env bash
+set -euo pipefail
+
+echo "[1/5] Connessione al modulo contabile ERP (ambiente: \${APP_ENV:-production})..."
+sleep 4
+echo "[2/5] Estrazione registrazioni prima nota e partitari (1.482 righe)..."
+sleep 5
+echo "[3/5] Validazione codici IVA, centri di costo e quadratura dare/avere..."
+sleep 5
+echo "[4/5] Generazione pacchetto esportazione consolidato e firma SHA-256..."
+sleep 5
+echo "[5/5] Verifica checksum completata — 0 anomalie rilevate. Sync ERP terminato con successo."`,
         },
       ];
 

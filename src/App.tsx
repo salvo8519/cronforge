@@ -646,6 +646,7 @@ function ControlPlaneShell() {
             {activePage === 'dashboard' && (
               <DashboardPage
                 canRun={hasPerm('jobs:run')}
+                canKill={hasPerm('runs:kill')}
                 onOpenLogs={setActiveLogRunId}
                 refreshTick={refreshTick}
               />

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, Code2, Copy, GitBranch, History, Play, Plus, RotateCcw } from 'lucide-react';
-import { apiRequest, apiRequestWithMeta } from '../lib/api';
+import { ApiError, apiRequest, apiRequestWithMeta } from '../lib/api';
 import { useI18n } from '../i18n/translations';
 import type {
   AllowedMountItem,
@@ -367,7 +367,16 @@ export function JobsPage({ canWrite, canRun, canDelete, onOpenLogs, onJobsChange
       onOpenLogs(run.id);
       void loadJobs();
     } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'Execution trigger failed');
+      if (err instanceof ApiError && err.code === 'CONCURRENCY_CONFLICT') {
+        pushToast(
+          'info',
+          lang === 'it'
+            ? `"${job.name}" è già in esecuzione (blocco sovrapposizione attivo).`
+            : `"${job.name}" is already running (overlap lock active).`
+        );
+      } else {
+        pushToast('error', err instanceof Error ? err.message : 'Execution trigger failed');
+      }
     }
   };
 
