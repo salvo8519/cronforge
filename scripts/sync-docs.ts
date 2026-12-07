@@ -82,7 +82,7 @@ function parseEnvExample(): EnvEntry[] {
   let commentBuf: string[] = [];
 
   const inferCategory = (key: string): string => {
-    if (key.startsWith('DEV_MAILPIT_') || key.startsWith('DEV_SFTPGO_')) return 'Dev / Staging Sandbox (dev-tools profile)';
+    if (key.startsWith('DEV_MAILPIT_') || key.startsWith('DEV_SFTPGO_')) return 'Dev / Staging Sandbox (docker-compose.dev-tools.yml)';
     if (key.startsWith('GARAGE_S3_') || key.startsWith('NATS_')) return 'High-Scale Messaging & Object Storage';
     if (key.includes('DB') || key.includes('DATABASE') || key.includes('PG_')) return 'Persistence & High Availability';
     if (key.includes('MASTER_KEY') || key.includes('ADMIN_PASSWORD') || key.includes('DEMO') || key.includes('FRAME') || key.includes('SIGNING')) {

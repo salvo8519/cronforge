@@ -53,12 +53,12 @@ docker compose -f docker-compose.highscale.yml up -d --build
 
 ## 4. Dev / Staging Connector Sandbox (`Mailpit` & `SFTPGo`)
 
-To test `native_email` (SMTP) and `native_sftp` (SSH2/SFTP) jobs locally or in staging without touching production mail relays or partner file servers, CronForge includes an opt-in Docker Compose profile (`dev-tools`) that is **never started by default in production**:
+To test `native_email` (SMTP) and `native_sftp` (SSH2/SFTP) jobs locally or in staging without touching production mail relays or partner file servers, CronForge includes an opt-in sandbox defined only in `docker-compose.dev-tools.yml`, so it is **never part of the production stack**:
 
 ```bash
 # Set required sandbox credentials in .env (DEV_MAILPIT_USER/PASS, DEV_SFTPGO_ADMIN_USER/PASS)
 # Option A: Alongside the high-scale Compose stack
-docker compose -f docker-compose.highscale.yml --profile dev-tools up -d
+docker compose -f docker-compose.highscale.yml -f docker-compose.dev-tools.yml up -d
 
 # Option B: Standalone alongside local `npm run dev`
 docker compose -f docker-compose.dev-tools.yml up -d
