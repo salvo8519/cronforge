@@ -1,0 +1,6 @@
+{
+  "name": "CronForge",
+  "description": "Enterprise Cron & Operational Script Control Plane with isolated execution, AES-256-GCM Vault, Live SSE Logs, RBAC, and SHA-256 Audit Chain.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

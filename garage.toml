@@ -1,0 +1,24 @@
+# Deuxfleurs Garage S3 Example Configuration for CronForge High-Scale Log & XCom Offload
+# Documentation: https://garagehq.deuxfleurs.fr/documentation/reference-manual/configuration/
+# IMPORTANT: Replace all <REPLACE_WITH_...> placeholders before starting Garage in production.
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+db_engine = "sqlite"
+
+replication_factor = 1
+compression_level = 1
+
+# Generate a strong 32-byte hex secret: openssl rand -hex 32
+rpc_bind_addr = "[::]:3901"
+rpc_public_addr = "garage:3901"
+rpc_secret = "<REPLACE_WITH_32_BYTE_HEX_FROM_OPENSSL_RAND_HEX_32>"
+
+[s3_api]
+s3_region = "garage"
+api_bind_addr = "[::]:3900"
+root_domain = ".s3.garage.local"
+
+[admin]
+api_bind_addr = "[::]:3903"
+admin_token = "<REPLACE_WITH_STRONG_GARAGE_ADMIN_TOKEN>"
+metrics_token = "<REPLACE_WITH_STRONG_GARAGE_METRICS_TOKEN>"

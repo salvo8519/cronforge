@@ -1,0 +1,26 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Runtime data & SQLite artifacts
+data/
+*.db
+*.db-wal
+*.db-shm
+*.corrupt-*
+release-artifacts/
+
+# Local tooling & temporary uploads
+.aistudio/
+public/assets/aistudio/
+
+# Zensical static portal build artifacts & Python venv
+docs-site/site/
+docs-site/.cache/
+.venv/
+

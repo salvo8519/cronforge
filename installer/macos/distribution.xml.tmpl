@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>CronForge __VERSION__ (__ARCH_LABEL__)</title>
+  <organization>io.cronforge</organization>
+  <domains enable_localSystem="true" />
+  <options customize="always" require-scripts="false" hostArchitectures="__HOST_ARCH__" />
+
+  <welcome file="welcome.html" mime-type="text/html" />
+  <conclusion file="conclusion.html" mime-type="text/html" />
+
+  <choices-outline>
+    <line choice="choice_control_plane" />
+    <line choice="choice_remote_agent" />
+    <line choice="choice_desktop_shortcut" />
+  </choices-outline>
+
+  <choice
+    id="choice_control_plane"
+    title="CronForge Control Plane (/Applications/CronForge.app)"
+    description="Installa l'applicazione CronForge nella cartella Applicazioni con runtime Node 22 privato, connettori nativi zero-Python e icona ufficiale Retina."
+    selected="true"
+  >
+    <pkg-ref id="io.cronforge.controlplane" />
+  </choice>
+
+  <choice
+    id="choice_remote_agent"
+    title="CronForge Remote Agent (Servizio launchd)"
+    description="Installa il servizio Remote Agent in background (/Library/Application Support/CronForge) per eseguire job on-prem locali."
+    selected="true"
+  >
+    <pkg-ref id="io.cronforge.agent" />
+  </choice>
+
+  <choice
+    id="choice_desktop_shortcut"
+    title="Crea collegamento CronForge sulla Scrivania (Desktop)"
+    description="Crea un collegamento diretto a CronForge.app sul Desktop dell'utente corrente."
+    selected="true"
+  >
+    <pkg-ref id="io.cronforge.desktop" />
+  </choice>
+
+  <pkg-ref id="io.cronforge.controlplane" version="__VERSION__">control-plane.pkg</pkg-ref>
+  <pkg-ref id="io.cronforge.agent" version="__VERSION__">remote-agent.pkg</pkg-ref>
+  <pkg-ref id="io.cronforge.desktop" version="__VERSION__">desktop-shortcut.pkg</pkg-ref>
+</installer-gui-script>

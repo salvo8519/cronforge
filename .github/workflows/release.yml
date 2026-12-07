@@ -1,0 +1,346 @@
+name: CronForge Multi-OS Release Pipeline
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag (e.g. v1.2.0)'
+        required: true
+        default: 'v1.2.0'
+
+permissions:
+  contents: read
+
+env:
+  NODE_DIST_VERSION: '22.14.0'
+
+jobs:
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+  build-windows-x64:
+    needs: resolve-version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build native rust-runner.exe
+        working-directory: rust-runner
+        run: cargo build --release
+
+      - name: Install build dependencies (reproducible lockfile)
+        run: npm ci --legacy-peer-deps
+
+      - name: Download & verify private Node.js 22 Windows x64 runtime
+        shell: pwsh
+        run: |
+          $ver = $env:NODE_DIST_VERSION
+          $zip = "node-v$ver-win-x64.zip"
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/v$ver/$zip" -OutFile $zip
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/v$ver/SHASUMS256.txt" -OutFile "SHASUMS256.txt"
+          $expected = (Select-String -Path "SHASUMS256.txt" -Pattern "\s+$zip$").Line.Split(" ", [System.StringSplitOptions]::RemoveEmptyEntries)[0].ToLower()
+          $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          if ($actual -ne $expected) { throw "Node.js SHA-256 mismatch: $actual != $expected" }
+          Expand-Archive -Path $zip -DestinationPath ".node-dist" -Force
+
+      - name: Stage standalone Windows release
+        shell: pwsh
+        run: |
+          $ver = $env:NODE_DIST_VERSION
+          node scripts/package-release.mjs `
+            --platform win32 `
+            --arch x64 `
+            --version "${{ needs.resolve-version.outputs.version }}" `
+            --node-bin ".node-dist/node-v$ver-win-x64/node.exe" `
+            --rust-bin "rust-runner/target/release/rust-runner.exe" `
+            --out-dir "release/cronforge-win32-x64" `
+            --install-prod-deps
+
+      - name: Run automated Windows staged release smoke test
+        shell: pwsh
+        run: |
+          node scripts/smoke-test-release.mjs --stage "release/cronforge-win32-x64"
+
+      - name: Build Windows Inno Setup guided installer (.exe)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          New-Item -ItemType Directory -Force -Path "release\installers" | Out-Null
+          & $iscc `
+            "/DAppVersion=${{ needs.resolve-version.outputs.version }}" `
+            "/DOutputBaseFilename=CronForge-Setup-${{ needs.resolve-version.outputs.tag }}-x64" `
+            "installer\windows\cronforge.iss"
+
+      - name: Optional Authenticode Code Signing & Verification
+        if: ${{ secrets.WINDOWS_CERT_BASE64 != '' && secrets.WINDOWS_CERT_PASSWORD != '' }}
+        shell: pwsh
+        env:
+          WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $installer = "release\installers\CronForge-Setup-${{ needs.resolve-version.outputs.tag }}-x64.exe"
+          [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          & $signtool.FullName sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f cert.pfx /p $env:WINDOWS_CERT_PASSWORD $installer
+          & $signtool.FullName verify /pa /v $installer
+          Remove-Item -Force cert.pfx
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-windows-x64
+          path: release/installers/CronForge-Setup-*-x64.exe
+
+  build-macos:
+    needs: resolve-version
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            rust_target: aarch64-apple-darwin
+            node_arch: arm64
+          - arch: x64
+            rust_target: x86_64-apple-darwin
+            node_arch: x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Build native rust-runner (${{ matrix.rust_target }})
+        working-directory: rust-runner
+        run: cargo build --release --target ${{ matrix.rust_target }}
+
+      - name: Install build dependencies (reproducible lockfile)
+        run: npm ci --legacy-peer-deps
+
+      - name: Download & verify private Node.js 22 macOS (${{ matrix.node_arch }}) runtime
+        run: |
+          TAR="node-v${NODE_DIST_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz"
+          curl -fsSLO "https://nodejs.org/dist/v${NODE_DIST_VERSION}/${TAR}"
+          curl -fsSLO "https://nodejs.org/dist/v${NODE_DIST_VERSION}/SHASUMS256.txt"
+          grep "  ${TAR}$" SHASUMS256.txt | shasum -a 256 -c -
+          mkdir -p .node-dist
+          tar -xzf "${TAR}" -C .node-dist
+
+      - name: Stage standalone macOS (${{ matrix.arch }}) release
+        run: |
+          node scripts/package-release.mjs \
+            --platform darwin \
+            --arch "${{ matrix.arch }}" \
+            --version "${{ needs.resolve-version.outputs.version }}" \
+            --node-bin ".node-dist/node-v${NODE_DIST_VERSION}-darwin-${{ matrix.node_arch }}/bin/node" \
+            --rust-bin "rust-runner/target/${{ matrix.rust_target }}/release/rust-runner" \
+            --out-dir "release/cronforge-darwin-${{ matrix.arch }}" \
+            --install-prod-deps
+
+      - name: Run automated macOS staged release smoke test (native arm64)
+        if: ${{ matrix.arch == 'arm64' }}
+        run: |
+          node scripts/smoke-test-release.mjs --stage "release/cronforge-darwin-${{ matrix.arch }}"
+
+      - name: Build native macOS .pkg installer (${{ matrix.arch }})
+        run: |
+          chmod +x installer/macos/build-macos-pkg.sh
+          bash installer/macos/build-macos-pkg.sh \
+            --arch "${{ matrix.arch }}" \
+            --version "${{ needs.resolve-version.outputs.version }}" \
+            --stage "release/cronforge-darwin-${{ matrix.arch }}" \
+            --out "release/installers/CronForge-${{ needs.resolve-version.outputs.tag }}-macos-${{ matrix.arch }}.pkg"
+
+      - name: Optional Apple Developer ID Installer Signing & Notarization
+        if: ${{ secrets.APPLE_INSTALLER_CERT_BASE64 != '' && secrets.APPLE_INSTALLER_CERT_PASSWORD != '' && secrets.APPLE_INSTALLER_IDENTITY != '' }}
+        env:
+          APPLE_INSTALLER_CERT_BASE64: ${{ secrets.APPLE_INSTALLER_CERT_BASE64 }}
+          APPLE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
+          APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+        run: |
+          PKG="release/installers/CronForge-${{ needs.resolve-version.outputs.tag }}-macos-${{ matrix.arch }}.pkg"
+          echo "$APPLE_INSTALLER_CERT_BASE64" | base64 --decode > cert.p12
+          security create-keychain -p build-keychain build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p build-keychain build.keychain
+          security import cert.p12 -k build.keychain -P "$APPLE_INSTALLER_CERT_PASSWORD" -T /usr/bin/productsign
+          security set-key-partition-list -S apple-tool:,apple: -s -k build-keychain build.keychain
+          productsign --sign "$APPLE_INSTALLER_IDENTITY" "$PKG" "${PKG}.signed"
+          mv "${PKG}.signed" "$PKG"
+          pkgutil --check-signature "$PKG"
+          rm -f cert.p12
+
+          if [[ -n "$APPLE_NOTARY_KEY_ID" && -n "$APPLE_NOTARY_ISSUER_ID" && -n "$APPLE_NOTARY_KEY_P8" ]]; then
+            echo "$APPLE_NOTARY_KEY_P8" > notary-key.p8
+            xcrun notarytool submit "$PKG" \
+              --key notary-key.p8 \
+              --key-id "$APPLE_NOTARY_KEY_ID" \
+              --issuer "$APPLE_NOTARY_ISSUER_ID" \
+              --wait
+            xcrun stapler staple "$PKG"
+            xcrun stapler validate "$PKG"
+            rm -f notary-key.p8
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-macos-${{ matrix.arch }}
+          path: release/installers/CronForge-*-macos-${{ matrix.arch }}.pkg
+
+  build-linux:
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build native rust-runner (linux-x64)
+        working-directory: rust-runner
+        run: cargo build --release
+
+      - name: Install build dependencies (reproducible lockfile)
+        run: npm ci --legacy-peer-deps
+
+      - name: Download & verify private Node.js 22 Linux x64 runtime
+        run: |
+          TAR="node-v${NODE_DIST_VERSION}-linux-x64.tar.xz"
+          curl -fsSLO "https://nodejs.org/dist/v${NODE_DIST_VERSION}/${TAR}"
+          curl -fsSLO "https://nodejs.org/dist/v${NODE_DIST_VERSION}/SHASUMS256.txt"
+          grep "  ${TAR}$" SHASUMS256.txt | sha256sum -c -
+          mkdir -p .node-dist
+          tar -xJf "${TAR}" -C .node-dist
+
+      - name: Stage standalone Linux release
+        run: |
+          node scripts/package-release.mjs \
+            --platform linux \
+            --arch x64 \
+            --version "${{ needs.resolve-version.outputs.version }}" \
+            --node-bin ".node-dist/node-v${NODE_DIST_VERSION}-linux-x64/bin/node" \
+            --rust-bin "rust-runner/target/release/rust-runner" \
+            --out-dir "release/cronforge-linux-amd64" \
+            --install-prod-deps
+
+      - name: Run automated Linux staged release smoke test
+        run: |
+          node scripts/smoke-test-release.mjs --stage "release/cronforge-linux-amd64"
+
+      - name: Build Debian (.deb) and portable tarball (.tar.gz)
+        run: |
+          chmod +x installer/linux/build-linux-deb.sh
+          bash installer/linux/build-linux-deb.sh \
+            --version "${{ needs.resolve-version.outputs.version }}" \
+            --arch amd64 \
+            --stage "release/cronforge-linux-amd64" \
+            --out-dir "release/installers"
+
+      - name: Verify Debian package structure
+        run: |
+          dpkg-deb --info release/installers/cronforge_*_amd64.deb
+          dpkg-deb --contents release/installers/cronforge_*_amd64.deb | head -n 40
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-linux-amd64
+          path: |
+            release/installers/cronforge_*_amd64.deb
+            release/installers/cronforge-*-linux-amd64.tar.gz
+
+  docker-ghcr:
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & push multi-arch Docker image to ghcr.io
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ needs.resolve-version.outputs.tag }}
+            ghcr.io/${{ github.repository }}:latest
+
+  publish-release:
+    needs: [resolve-version, build-windows-x64, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download all platform installers
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist-release
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist-release/*'
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-version.outputs.tag }}
+          name: "CronForge ${{ needs.resolve-version.outputs.tag }}"
+          generate_release_notes: true
+          files: dist-release/*

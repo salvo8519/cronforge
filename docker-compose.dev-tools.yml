@@ -1,0 +1,52 @@
+# CronForge Local Dev / Staging Sandbox Services (Mailpit SMTP + SFTPGo SFTP)
+# Use ONLY in local development or staging — NEVER expose in production.
+# All ports are strictly bound to 127.0.0.1 (loopback only) and credentials come from .env.
+#
+# Quick start:
+#   export DEV_MAILPIT_USER=cronforge-dev DEV_MAILPIT_PASS="$(openssl rand -hex 12)"
+#   export DEV_SFTPGO_ADMIN_USER=admin DEV_SFTPGO_ADMIN_PASS="$(openssl rand -hex 12)"
+#   docker compose -f docker-compose.dev-tools.yml up -d
+#
+# Vault secrets for local testing:
+#   SMTP_HOST=127.0.0.1   SMTP_PORT=1025   SMTP_USER=$DEV_MAILPIT_USER   SMTP_PASS=$DEV_MAILPIT_PASS
+#   SFTP_HOST=127.0.0.1   SFTP_PORT=2022   SFTP_USER=<created in SFTPGo UI at http://127.0.0.1:8085>
+
+services:
+  mailpit:
+    image: axllent/mailpit:v1.24
+    container_name: cronforge-dev-mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1025:1025" # Authenticated SMTP catcher (loopback only)
+      - "127.0.0.1:8025:8025" # Webmail UI at http://127.0.0.1:8025
+    environment:
+      MP_SMTP_AUTH: "${DEV_MAILPIT_USER:?Set DEV_MAILPIT_USER in .env}:${DEV_MAILPIT_PASS:?Set DEV_MAILPIT_PASS in .env}"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+      MP_MAX_MESSAGES: "500"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8025/livez"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  sftpgo:
+    image: drakkan/sftpgo:v2.6.6
+    container_name: cronforge-dev-sftpgo
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:2022:2022" # SFTP/SSH2 endpoint (loopback only)
+      - "127.0.0.1:8085:8080" # SFTPGo Admin UI at http://127.0.0.1:8085
+    environment:
+      SFTPGO_DEFAULT_ADMIN_USERNAME: "${DEV_SFTPGO_ADMIN_USER:?Set DEV_SFTPGO_ADMIN_USER in .env}"
+      SFTPGO_DEFAULT_ADMIN_PASSWORD: "${DEV_SFTPGO_ADMIN_PASS:?Set DEV_SFTPGO_ADMIN_PASS in .env}"
+      SFTPGO_FTPD__BINDINGS__0__PORT: "0" # Plaintext FTP disabled; SFTP (SSH2) only
+    volumes:
+      - cronforge_dev_sftpgo_data:/srv/sftpgo
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  cronforge_dev_sftpgo_data:

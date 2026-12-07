@@ -1,0 +1,81 @@
+name: CronForge CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repo-hygiene:
+    name: Repository Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify no runtime DBs, .env files, or personal artifacts are tracked
+        run: |
+          if [ -d "public/assets/aistudio" ]; then
+            echo "::error::Personal screenshots directory public/assets/aistudio must not be committed."
+            exit 1
+          fi
+          if find . -maxdepth 3 \( -name "*.db" -o -name "*.db-wal" -o -name "*.db-shm" -o -name ".env" \) -not -path "./node_modules/*" | grep -q .; then
+            echo "::error::Runtime database or .env file detected in repository."
+            exit 1
+          fi
+          echo "Repository hygiene checks passed."
+
+  control-plane:
+    name: Control Plane (Typecheck, Tests & Build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript strict typecheck
+        run: npm run lint
+
+      - name: Run unit, integration & security regression suite
+        run: npm test
+
+      - name: Production frontend build
+        run: npm run build
+
+  rust-runner-matrix:
+    name: Native Rust Runner (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: rust-runner
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run rust-runner tests (Unix PGID / Windows Job Objects)
+        run: cargo test --verbose
+
+      - name: Build native release executable
+        run: cargo build --release

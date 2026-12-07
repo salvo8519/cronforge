@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=CronForge
+GenericName=Enterprise Job Orchestrator
+Comment=CronForge Control Plane & Automation Console
+Exec=/usr/bin/cronforge-launch
+Icon=cronforge
+Terminal=false
+Categories=Development;System;Utility;
+StartupNotify=true

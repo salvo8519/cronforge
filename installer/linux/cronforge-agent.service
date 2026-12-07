@@ -1,0 +1,17 @@
+[Unit]
+Description=CronForge Remote On-Prem Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/cronforge
+EnvironmentFile=-/etc/cronforge/cronforge.env
+ExecStart=/opt/cronforge/start-agent.sh
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

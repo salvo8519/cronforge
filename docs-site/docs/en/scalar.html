@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CronForge — API Reference</title>
+    <style>
+      :root {
+        --scalar-background-1: #0f141a;
+        --scalar-background-2: #161d26;
+        --scalar-background-3: #1e2733;
+        --scalar-color-accent: #3b82f6;
+        --scalar-border-color: #293545;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: #0f141a;
+        color: #e2e8f0;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      }
+      .cf-scalar-bar {
+        position: sticky;
+        top: 0;
+        z-index: 1000;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.65rem 1.25rem;
+        background: #111822;
+        border-bottom: 1px solid #293545;
+      }
+      .cf-scalar-brand {
+        display: flex;
+        align-items: center;
+        font-size: 0.92rem;
+        font-weight: 700;
+        color: #f8fafc;
+        letter-spacing: -0.01em;
+        white-space: nowrap;
+      }
+      .cf-scalar-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+      }
+      .cf-scalar-link {
+        color: #cbd5e1;
+        text-decoration: none;
+        font-size: 0.8rem;
+        font-weight: 600;
+        padding: 0.34rem 0.72rem;
+        border-radius: 6px;
+        border: 1px solid #293545;
+        background: #161d26;
+        white-space: nowrap;
+        transition: border-color 0.15s, color 0.15s;
+      }
+      .cf-scalar-link:hover {
+        border-color: #3b82f6;
+        color: #ffffff;
+      }
+      .cf-lang-switch {
+        display: inline-flex;
+        border: 1px solid #293545;
+        border-radius: 6px;
+        overflow: hidden;
+        background: #0f141a;
+      }
+      .cf-lang-btn {
+        padding: 0.34rem 0.68rem;
+        font-size: 0.78rem;
+        font-weight: 700;
+        color: #94a3b8;
+        text-decoration: none;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .cf-lang-btn.active {
+        background: #2563eb;
+        color: #ffffff;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="cf-scalar-bar">
+      <div class="cf-scalar-brand" translate="no">CronForge API</div>
+      <div class="cf-scalar-actions">
+        <div class="cf-lang-switch notranslate" translate="no" role="group" aria-label="Language selector">
+          <a id="lang-en" class="cf-lang-btn active" href="?lang=en" translate="no">EN</a>
+          <a id="lang-it" class="cf-lang-btn " href="?lang=it" translate="no">IT</a>
+        </div>
+        <a id="download-spec" class="cf-scalar-link" href="./openapi/cronforge-openapi.en.json" target="_blank" rel="noreferrer">OpenAPI JSON</a>
+        <a class="cf-scalar-link" href="./">Documentation</a>
+        
+      </div>
+    </header>
+    <div id="scalar-mount"></div>
+    <script>
+      (function () {
+        var isStatic = true;
+        var params = new URLSearchParams(window.location.search);
+        var urlLang = (params.get('lang') || '').toLowerCase();
+        var activeLang = isStatic ? (urlLang === 'it' ? 'it' : 'en') : 'en';
+        var specUrl = activeLang === 'it' ? './openapi/cronforge-openapi.it.json' : './openapi/cronforge-openapi.en.json';
+        if (isStatic) {
+          document.getElementById('lang-en').classList.toggle('active', activeLang !== 'it');
+          document.getElementById('lang-it').classList.toggle('active', activeLang === 'it');
+          document.getElementById('download-spec').setAttribute('href', specUrl);
+        }
+        var refScript = document.createElement('script');
+        refScript.id = 'api-reference';
+        refScript.setAttribute('data-url', specUrl);
+        refScript.setAttribute('data-configuration', "{&quot;theme&quot;:&quot;deepSpace&quot;,&quot;darkMode&quot;:true,&quot;layout&quot;:&quot;modern&quot;,&quot;hideDownloadButton&quot;:false,&quot;metaData&quot;:{&quot;title&quot;:&quot;CronForge — API Reference&quot;}}");
+        document.getElementById('scalar-mount').appendChild(refScript);
+        var scalarJs = document.createElement('script');
+        scalarJs.src = 'https://cdn.jsdelivr.net/npm/@scalar/api-reference';
+        document.body.appendChild(scalarJs);
+      })();
+    </script>
+  </body>
+</html>

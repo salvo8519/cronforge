@@ -1,0 +1,88 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #f5f7fa;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eef2f6;
+  --bg-elevated: #ffffff;
+  --border-default: #dde3ec;
+  --border-divider: #e9eef5;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent-primary: #1d4ed8;
+  --accent-hover: #1e40af;
+  --accent-soft: #eff6ff;
+
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "Public Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+.dark {
+  --bg-canvas: #0f141a;
+  --bg-surface: #161d26;
+  --bg-subtle: #1e2733;
+  --bg-elevated: #253040;
+  --border-default: #293545;
+  --border-divider: #1e2836;
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #7c8da3;
+  --accent-primary: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, kbd, samp, .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Enterprise Table Density Tokens */
+table.cf-table th,
+table.cf-table td {
+  padding: 0.6875rem 0.875rem;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+}
+
+html[data-table-density="compact"] table.cf-table th,
+html[data-table-density="compact"] table.cf-table td {
+  padding: 0.4375rem 0.75rem;
+  font-size: 0.75rem;
+  line-height: 1.25;
+}
+
+/* Subtle custom scrollbars for code editors & terminal logs */
+.cf-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+.cf-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.cf-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-default);
+  border-radius: 4px;
+}
+.cf-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}

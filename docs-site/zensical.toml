@@ -1,0 +1,90 @@
+[project]
+site_name = "CronForge Documentation"
+site_description = "Centralized enterprise automation platform to schedule, execute, monitor, and govern recurring business processes — securely, on your own infrastructure."
+site_url = "https://your-username.github.io/cronforge/"
+repo_url = "https://github.com/your-username/cronforge"
+repo_name = "CronForge"
+docs_dir = "docs/en"
+site_dir = "site"
+copyright = "Copyright &copy; CronForge Contributors · Apache License 2.0 · Documentation powered by <a href=\"https://zensical.org/\" target=\"_blank\" rel=\"noopener\">Zensical</a>"
+
+extra_css = [
+  "stylesheets/extra.css"
+]
+
+nav = [
+  { "Overview & Business Value" = "index.md" },
+  { "Interactive API (Scalar)" = "api-reference.md" },
+  { "Architecture & Engineering" = [
+    { "System & Backend Architecture" = "architecture/system-and-backend.md" },
+    { "Async Results, Artifacts & Event Bus" = "architecture/async-events-and-results.md" },
+  ] },
+  { "Security & Governance" = [
+    { "Enterprise Security & Defense-in-Depth" = "security/enterprise-security.md" },
+  ] },
+  { "Deployment & Operations" = [
+    { "Deployment, Scaling & Operations" = "operations/deployment-and-scaling.md" },
+  ] },
+  { "Auto-Generated Reference" = [
+    { "REST API Route Inventory" = "generated/api-routes.md" },
+    { "Environment Variables" = "generated/environment-variables.md" },
+    { "RBAC Roles & Permissions Matrix" = "generated/rbac-matrix.md" },
+    { "Schema Migrations & Zod Models" = "generated/migrations-and-models.md" },
+    { "Prometheus Metrics & Observability" = "generated/prometheus-metrics.md" },
+  ] },
+]
+
+[project.theme]
+variant = "modern"
+language = "en"
+logo = "assets/logo.svg"
+favicon = "assets/logo.svg"
+features = [
+  "navigation.tabs",
+  "navigation.sections",
+  "navigation.expand",
+  "navigation.top",
+  "navigation.instant",
+  "search.suggest",
+  "search.highlight",
+  "content.code.copy",
+  "content.tabs.link",
+]
+
+[project.theme.font]
+text = "Public Sans"
+code = "JetBrains Mono"
+
+[[project.theme.palette]]
+scheme = "slate"
+primary = "custom"
+accent = "blue"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+scheme = "default"
+primary = "custom"
+accent = "blue"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to dark mode"
+
+[project.extra]
+alternate = [
+  { name = "English", link = "./", lang = "en" },
+  { name = "Italiano", link = "it/", lang = "it" },
+]
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+md_in_html = {}
+tables = {}
+toc = { permalink = true }
+"pymdownx.details" = {}
+"pymdownx.highlight" = { anchor_linenums = true }
+"pymdownx.inlinehilite" = {}
+"pymdownx.tabbed" = { alternate_style = true }
+"pymdownx.superfences" = { custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" }
+] }

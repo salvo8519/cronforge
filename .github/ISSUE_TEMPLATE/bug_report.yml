@@ -1,0 +1,33 @@
+name: Bug Report
+description: Report a reproducible bug in CronForge
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear description of what went wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Start CronForge with ...
+        2. Trigger job / call endpoint ...
+        3. Observe error ...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: |
+        - OS: Linux / macOS / Windows
+        - Node.js version:
+        - Database dialect: SQLite WAL / PostgreSQL
+        - Execution backend: node / rust
+    validations:
+      required: false

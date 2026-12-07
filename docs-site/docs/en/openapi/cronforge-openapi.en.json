@@ -1,0 +1,2536 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "CronForge API",
+    "version": "1.0.0",
+    "summary": "Enterprise automation API v1 to schedule, run, monitor, and govern recurring business and IT processes.",
+    "description": "**Automate, monitor, and govern recurring business processes from any ERP, backend service, or CI/CD pipeline.**\n\nCronForge exposes a unified REST API v1 to create, schedule (with national holiday calendars, blackout windows, and misfire policies), trigger, monitor, and audit operational automations — spanning **scripts (Bash, Python, Node.js, PowerShell), HTTP webhooks, ephemeral containers, and native SFTP, Email/SMTP, and Archive connectors**.\n\n### Architecture & Contract Highlights\n- **Standard v1 Envelope**: Every JSON response follows a consistent structure (`api_version`, `request_id`, `timestamp`, `success`, `data`, `meta`, `error`).\n- **Async Integration Ready**: Supports idempotent dispatch (`Idempotency-Key`), versioned result pull & acknowledgement (`cronforge.result.v1`), and pre-signed S3 Claim-Check artifacts.\n- **Enterprise Governance**: Protected by scoped Bearer API keys or HttpOnly sessions + CSRF, customizable RBAC permissions, AES-256-GCM secret redaction, and tamper-evident SHA-256 + Merkle audit logging.\n\n### Quick Verification Guide\n1. **Check status (no auth)**: Call `GET /api/v1/health` to verify database, scheduler, and uptime.\n2. **Get a test Bearer token (dev/demo mode)**: Call `POST /api/v1/auth/demo-login` with `{ \"role\": \"platform_admin\" }` and copy `data.sessionToken`.\n3. **Authorize**: Open **Authentication → BearerApiKey**, paste the `sessionToken`, and test any endpoint below.\n4. **Inspect runs and metrics**: Call `GET /api/v1/dashboard/summary`, `GET /api/v1/runs`, `GET /api/v1/runs/{runId}/logs`, or `GET /metrics`.",
+    "license": {
+      "name": "Apache 2.0",
+      "url": "https://www.apache.org/licenses/LICENSE-2.0.html"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3000",
+      "description": "CronForge Live Control Plane"
+    }
+  ],
+  "tags": [
+    {
+      "name": "System",
+      "description": "Health, readiness, DB dialect, HA leader status, and cluster diagnostics"
+    },
+    {
+      "name": "Auth",
+      "description": "Demo quick-login, credential login, TOTP MFA, OIDC SSO, and session identity"
+    },
+    {
+      "name": "Operations",
+      "description": "Operational KPIs, 24h success rate, active runs, upcoming schedules, and live SSE streams"
+    },
+    {
+      "name": "Runs",
+      "description": "Verify if, when, and how jobs executed — timestamps, duration, exit codes, runtime, logs, and termination"
+    },
+    {
+      "name": "Jobs",
+      "description": "Versioned job authoring, cron preview, diff/rollback, and on-demand execution"
+    },
+    {
+      "name": "Observability",
+      "description": "Prometheus /metrics exposition and OpenTelemetry W3C OTLP tracing"
+    },
+    {
+      "name": "Async API",
+      "description": "Idempotent 202 Accepted dispatch, versioned cronforge.result.v1 Pull + ACK state machine, and Claim-Check Garage S3 artifact retrieval"
+    },
+    {
+      "name": "Events & Outbox",
+      "description": "Transactional Outbox log, pluggable EventSink topology (NATS JetStream native + zero-lock-in Kafka adapter), and event-driven State-Transition Rules"
+    },
+    {
+      "name": "DAG",
+      "description": "Visual workflow dependencies, cycle detection, and typed XCom data handoffs"
+    },
+    {
+      "name": "DLQ",
+      "description": "Dead-Letter Queue inspection and single/bulk failed-run replay"
+    },
+    {
+      "name": "Connectors",
+      "description": "Non-blocking connection verification for NAS mounts, SFTP, and SMTP"
+    },
+    {
+      "name": "Vault",
+      "description": "AES-256-GCM envelope-encrypted secrets and zero-downtime HKDF-SHA256 KMS key rotation"
+    },
+    {
+      "name": "Webhooks",
+      "description": "HMAC-SHA256 signed event notifications and delivery retries"
+    },
+    {
+      "name": "API Keys",
+      "description": "Scoped Bearer API keys with tiered sliding-window rate limits"
+    },
+    {
+      "name": "RBAC",
+      "description": "Users, custom roles, and fine-grained permission matrix"
+    },
+    {
+      "name": "Fleet",
+      "description": "Remote Agent enrollment, mTLS pinning, adaptive SSE/NATS transport, and Ed25519 releases"
+    },
+    {
+      "name": "High-Scale",
+      "description": "Deuxfleurs Garage S3 offload, NATS JetStream, HA leader election, and schema migrations"
+    },
+    {
+      "name": "Governance",
+      "description": "Immutable SHA-256 hash-chained Audit Log, Merkle anchoring, and encrypted backups"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerApiKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Scoped API Key (`cf_live_...`), session token from `POST /api/v1/auth/demo-login` or `/api/v1/auth/login`, or Prometheus metrics token (`cf_metrics_...`)."
+      },
+      "SessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "cf_session",
+        "description": "HttpOnly session cookie (requires `X-CSRF-Token` + `X-Requested-With: CronForge` on mutating requests)."
+      }
+    },
+    "schemas": {
+      "ApiEnvelope": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "type": "string",
+            "enum": [
+              "v1"
+            ],
+            "example": "v1"
+          },
+          "request_id": {
+            "type": "string",
+            "example": "req_9f42a1b8c3d0"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-12-04T10:15:00.000Z"
+          },
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "data": {
+            "type": "object",
+            "nullable": true
+          },
+          "meta": {
+            "type": "object",
+            "nullable": true
+          },
+          "error": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "DemoLoginRequest": {
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "platform_admin",
+              "job_operator",
+              "auditor"
+            ],
+            "example": "platform_admin",
+            "description": "Pre-seeded demo role to authenticate as."
+          }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "example": "admin@cronforge.io"
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "example": "<your-password>"
+          },
+          "totpCode": {
+            "type": "string",
+            "example": "123456",
+            "description": "Optional 6-digit TOTP MFA code when MFA is enabled."
+          }
+        }
+      },
+      "BlackoutWindow": {
+        "type": "object",
+        "required": [
+          "id",
+          "type"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": "blk_night_maint"
+          },
+          "label": {
+            "type": "string",
+            "example": "Nightly Maintenance Window"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "date",
+              "date_range",
+              "daily_window",
+              "weekdays"
+            ],
+            "example": "daily_window"
+          },
+          "date": {
+            "type": "string",
+            "example": "2026-12-25",
+            "description": "Single excluded date (YYYY-MM-DD) when type=date."
+          },
+          "startDate": {
+            "type": "string",
+            "example": "2026-08-10",
+            "description": "Start date (YYYY-MM-DD) when type=date_range."
+          },
+          "endDate": {
+            "type": "string",
+            "example": "2026-08-20",
+            "description": "End date (YYYY-MM-DD) when type=date_range."
+          },
+          "startTime": {
+            "type": "string",
+            "example": "23:00",
+            "description": "Window start (HH:MM) when type=daily_window (supports overnight ranges)."
+          },
+          "endTime": {
+            "type": "string",
+            "example": "02:00",
+            "description": "Window end (HH:MM) when type=daily_window."
+          },
+          "weekdays": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 6
+            },
+            "example": [
+              0,
+              6
+            ],
+            "description": "Excluded weekdays (0=Sun..6=Sat) when type=weekdays."
+          }
+        }
+      },
+      "CronPreviewRequest": {
+        "type": "object",
+        "required": [
+          "expression"
+        ],
+        "properties": {
+          "expression": {
+            "type": "string",
+            "example": "*/15 * * * *",
+            "description": "Standard 5-field cron expression."
+          },
+          "timezone": {
+            "type": "string",
+            "example": "Europe/Rome"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "example": 5
+          },
+          "holidayCalendar": {
+            "type": "string",
+            "enum": [
+              "none",
+              "IT",
+              "US",
+              "EU"
+            ],
+            "default": "none",
+            "description": "Optional national/regional public holiday calendar to skip."
+          },
+          "blackoutWindows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlackoutWindow"
+            },
+            "description": "Optional custom exclusion windows; skipped timestamps are returned in skippedSamples."
+          }
+        }
+      },
+      "JobCreateRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "runtime",
+          "cronExpression",
+          "scriptBody"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "example": "ERP Health & Heartbeat Check"
+          },
+          "description": {
+            "type": "string",
+            "example": "Verifies ERP pipeline readiness and logs host telemetry."
+          },
+          "runtime": {
+            "type": "string",
+            "enum": [
+              "bash",
+              "python3",
+              "node",
+              "powershell",
+              "http",
+              "native_files",
+              "native_sftp",
+              "native_email"
+            ],
+            "example": "bash"
+          },
+          "cronExpression": {
+            "type": "string",
+            "example": "*/15 * * * *"
+          },
+          "timezone": {
+            "type": "string",
+            "example": "Europe/Rome"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "PAUSED"
+            ],
+            "example": "ACTIVE"
+          },
+          "timeoutSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "example": 60
+          },
+          "maxRetries": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10,
+            "example": 2
+          },
+          "retryBackoffSec": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300,
+            "example": 15
+          },
+          "concurrencyPolicy": {
+            "type": "string",
+            "enum": [
+              "FORBID_OVERLAP",
+              "ALLOW",
+              "REPLACE"
+            ],
+            "example": "FORBID_OVERLAP"
+          },
+          "misfirePolicy": {
+            "type": "string",
+            "enum": [
+              "SKIP",
+              "RUN_ONCE",
+              "CATCH_UP"
+            ],
+            "default": "SKIP",
+            "description": "Behavior when scheduled runs are missed due to downtime or pause."
+          },
+          "misfireGraceSec": {
+            "type": "integer",
+            "minimum": 15,
+            "maximum": 86400,
+            "default": 60,
+            "description": "Grace threshold in seconds before a delayed run is treated as a misfire."
+          },
+          "holidayCalendar": {
+            "type": "string",
+            "enum": [
+              "none",
+              "IT",
+              "US",
+              "EU"
+            ],
+            "default": "none",
+            "description": "Optional public holiday calendar automatically excluded from scheduling."
+          },
+          "blackoutWindows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlackoutWindow"
+            },
+            "description": "Optional custom exclusion windows (single dates, date ranges, daily/overnight hours, weekdays)."
+          },
+          "isolationMode": {
+            "type": "string",
+            "enum": [
+              "local",
+              "docker"
+            ],
+            "example": "local"
+          },
+          "targetAgentTag": {
+            "type": "string",
+            "nullable": true,
+            "example": null
+          },
+          "allowedMountIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "mnt_demo_exports"
+            ]
+          },
+          "scriptBody": {
+            "type": "string",
+            "example": "echo \"[CronForge] Heartbeat OK at $(date -u +%FT%TZ)\""
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "erp",
+              "monitoring"
+            ]
+          },
+          "secretKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "example": []
+          }
+        }
+      },
+      "RunRecord": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": "run_8a3c41e920b1"
+          },
+          "jobId": {
+            "type": "string",
+            "format": "uuid",
+            "example": "11111111-1111-4111-8111-111111111101",
+            "description": "Unique RFC 4122 UUID v4 identifying the job."
+          },
+          "jobName": {
+            "type": "string",
+            "example": "ERP Health & Heartbeat Check"
+          },
+          "jobRuntime": {
+            "type": "string",
+            "example": "bash"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "SUCCESS",
+              "FAILED",
+              "TIMEOUT",
+              "KILLED"
+            ],
+            "example": "SUCCESS"
+          },
+          "triggerType": {
+            "type": "string",
+            "enum": [
+              "SCHEDULED",
+              "MANUAL",
+              "API_ASYNC",
+              "DAG_UPSTREAM",
+              "DLQ_REPLAY",
+              "DRY_RUN"
+            ],
+            "example": "MANUAL"
+          },
+          "attempt": {
+            "type": "integer",
+            "example": 1
+          },
+          "exitCode": {
+            "type": "integer",
+            "nullable": true,
+            "example": 0
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-12-04T10:00:00.120Z"
+          },
+          "finishedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "example": "2026-12-04T10:00:01.480Z"
+          },
+          "durationMs": {
+            "type": "integer",
+            "nullable": true,
+            "example": 1360
+          },
+          "agentId": {
+            "type": "string",
+            "nullable": true,
+            "example": null
+          },
+          "logStorageBackend": {
+            "type": "string",
+            "enum": [
+              "db",
+              "garage"
+            ],
+            "example": "db"
+          }
+        }
+      },
+      "AsyncDispatchRequest": {
+        "type": "object",
+        "properties": {
+          "correlationId": {
+            "type": "string",
+            "example": "erp-batch-20261204-01"
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "example": "idem-erp-20261204-01",
+            "description": "Optional client idempotency key (can also be sent via Idempotency-Key header). Duplicate calls return 200 with X-Idempotent-Replay: true."
+          },
+          "dataSchema": {
+            "type": "string",
+            "example": "erp.invoice.export.v1",
+            "description": "Optional business payload schema identifier echoed in cronforge.result.v1 output metadata."
+          },
+          "resultTtlSeconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 2592000,
+            "example": 86400
+          },
+          "includeOutputInCallback": {
+            "type": "boolean",
+            "example": false,
+            "description": "Default false (Claim-Check): callbacks carry only runId + resultUrl + sha256 so consumers pull payloads through authenticated RBAC."
+          },
+          "callbackUrl": {
+            "type": "string",
+            "format": "uri",
+            "example": "https://hooks.example.com/cronforge/done"
+          },
+          "envOverrides": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "example": {
+              "BATCH_DATE": "2026-12-04",
+              "DRY_RUN": "false"
+            }
+          }
+        }
+      },
+      "VersionedResultEnvelopeV1": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "type": "string",
+            "enum": [
+              "cronforge.result.v1"
+            ],
+            "example": "cronforge.result.v1"
+          },
+          "runId": {
+            "type": "string",
+            "example": "run_8a3c41e920b1"
+          },
+          "jobId": {
+            "type": "string",
+            "example": "job_1c8f02a49b11"
+          },
+          "jobName": {
+            "type": "string",
+            "example": "Nightly ERP Export"
+          },
+          "correlationId": {
+            "type": "string",
+            "nullable": true,
+            "example": "erp-batch-20261204-01"
+          },
+          "delivery": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "PENDING",
+                  "READY",
+                  "CONSUMED",
+                  "FAILED",
+                  "EXPIRED"
+                ],
+                "example": "READY"
+              },
+              "availableAt": {
+                "type": "string",
+                "format": "date-time",
+                "nullable": true
+              },
+              "consumedAt": {
+                "type": "string",
+                "format": "date-time",
+                "nullable": true
+              },
+              "consumedBy": {
+                "type": "string",
+                "nullable": true
+              },
+              "expiresAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "fetchCount": {
+                "type": "integer",
+                "example": 1
+              }
+            }
+          },
+          "execution": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "example": "SUCCESS"
+              },
+              "exitCode": {
+                "type": "integer",
+                "nullable": true,
+                "example": 0
+              },
+              "durationMs": {
+                "type": "integer",
+                "nullable": true,
+                "example": 1360
+              },
+              "startedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "finishedAt": {
+                "type": "string",
+                "format": "date-time",
+                "nullable": true
+              }
+            }
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "format": {
+                "type": "string",
+                "enum": [
+                  "json",
+                  "text",
+                  "artifact_ref",
+                  "empty"
+                ],
+                "example": "json"
+              },
+              "dataSchema": {
+                "type": "string",
+                "nullable": true,
+                "example": "erp.invoice.export.v1"
+              },
+              "data": {
+                "nullable": true,
+                "example": {
+                  "recordsExported": 420,
+                  "status": "ok"
+                }
+              },
+              "artifacts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "artifactId": {
+                      "type": "string",
+                      "example": "art_91f2a0c8"
+                    },
+                    "name": {
+                      "type": "string",
+                      "example": "invoices-2026-12-04.csv"
+                    },
+                    "mimeType": {
+                      "type": "string",
+                      "example": "text/csv"
+                    },
+                    "sizeBytes": {
+                      "type": "integer",
+                      "example": 18420
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "example": "e3b0c44298fc1c149afbf4c8996fb924..."
+                    },
+                    "storage": {
+                      "type": "string",
+                      "enum": [
+                        "garage_s3",
+                        "local"
+                      ],
+                      "example": "garage_s3"
+                    },
+                    "downloadUrl": {
+                      "type": "string",
+                      "example": "/api/v1/runs/run_8a3c41e920b1/artifacts/art_91f2a0c8/download"
+                    },
+                    "presignedUrl": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "integrity": {
+            "type": "object",
+            "properties": {
+              "sha256": {
+                "type": "string",
+                "nullable": true,
+                "example": "a4f81c2e..."
+              },
+              "redactedSecrets": {
+                "type": "boolean",
+                "example": true
+              }
+            }
+          }
+        }
+      },
+      "ArtifactUploadRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "contentBase64"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "example": "invoices-2026-12-04.csv"
+          },
+          "mimeType": {
+            "type": "string",
+            "example": "text/csv"
+          },
+          "contentBase64": {
+            "type": "string",
+            "example": "aWQsYW1vdW50LGN1cnJlbmN5CjEsMTI1MC4wMCxFVVI="
+          },
+          "ttlSeconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 2592000,
+            "example": 86400
+          }
+        }
+      },
+      "StateTransitionRuleRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "eventType",
+          "actionType",
+          "actionConfig"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "example": "Cleanup temp files after ERP ACK"
+          },
+          "enabled": {
+            "type": "boolean",
+            "example": true
+          },
+          "eventType": {
+            "type": "string",
+            "enum": [
+              "run.queued",
+              "run.started",
+              "run.succeeded",
+              "run.failed",
+              "result.ready",
+              "result.consumed",
+              "result.expired",
+              "artifact.stored"
+            ],
+            "example": "result.consumed"
+          },
+          "jobIdFilter": {
+            "type": "string",
+            "nullable": true,
+            "example": null
+          },
+          "tagFilter": {
+            "type": "string",
+            "nullable": true,
+            "example": "erp"
+          },
+          "condition": {
+            "type": "object",
+            "nullable": true,
+            "example": {
+              "exitCode": 0
+            }
+          },
+          "actionType": {
+            "type": "string",
+            "enum": [
+              "TRIGGER_JOB",
+              "WEBHOOK_PUSH",
+              "AUDIT_NOTE"
+            ],
+            "example": "TRIGGER_JOB"
+          },
+          "actionConfig": {
+            "type": "object",
+            "example": {
+              "targetJobId": "job_cleanup_01",
+              "passTriggerEnv": true
+            }
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "BearerApiKey": []
+    },
+    {
+      "SessionCookie": []
+    }
+  ],
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "summary": "Control Plane health, DB dialect, HA leader & scheduler status",
+        "description": "Public health probe (no authentication required). Ideal first test to confirm the Control Plane is online and inspect active SQLite/PostgreSQL dialect, Rust/Node execution backend, HA cluster leader lease, and uptime.",
+        "tags": [
+          "System"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Healthy control-plane telemetry snapshot",
+            "content": {
+              "application/json": {
+                "example": {
+                  "api_version": "v1",
+                  "request_id": "req_health_01",
+                  "timestamp": "2026-12-04T10:15:00.000Z",
+                  "success": true,
+                  "data": {
+                    "status": "healthy",
+                    "role": "all",
+                    "dialect": "sqlite",
+                    "executionBackend": "node",
+                    "schedulerEnabled": true,
+                    "isClusterLeader": true,
+                    "clusterNodeId": "node-local-01",
+                    "garageEnabled": false,
+                    "jetstreamConnected": false,
+                    "activeLocks": 0,
+                    "uptimeSec": 1842
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/demo-login": {
+      "post": {
+        "summary": "1-click Demo/Dev authentication (returns live Bearer sessionToken)",
+        "description": "Available in development/demo environments (`ALLOW_DEMO_LOGIN=true`). Returns a live `sessionToken` you can paste into Scalar **BearerApiKey** authentication to test all protected endpoints immediately.",
+        "tags": [
+          "Auth"
+        ],
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoLoginRequest"
+              },
+              "examples": {
+                "admin": {
+                  "summary": "Platform Admin (Full Access)",
+                  "value": {
+                    "role": "platform_admin"
+                  }
+                },
+                "operator": {
+                  "summary": "Job Operator (Run & Manage Jobs)",
+                  "value": {
+                    "role": "job_operator"
+                  }
+                },
+                "auditor": {
+                  "summary": "Auditor (Read-Only + Audit Logs)",
+                  "value": {
+                    "role": "auditor"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authenticated demo session with Bearer sessionToken and CSRF token",
+            "content": {
+              "application/json": {
+                "example": {
+                  "api_version": "v1",
+                  "success": true,
+                  "data": {
+                    "user": {
+                      "id": "usr_admin",
+                      "email": "admin@cronforge.io",
+                      "fullName": "Platform Administrator",
+                      "roleId": "platform_admin",
+                      "roleName": "Platform Admin"
+                    },
+                    "csrfToken": "csrf_example_token",
+                    "sessionToken": "cf_sess_copy_this_into_scalar_bearer_auth"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Demo login disabled in hardened production mode"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "summary": "Authenticate with email/password (+ optional TOTP MFA)",
+        "tags": [
+          "Auth"
+        ],
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authenticated session with Bearer sessionToken and CSRF token"
+          },
+          "401": {
+            "description": "Invalid credentials"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "summary": "Inspect current authenticated user, RBAC role & permissions",
+        "tags": [
+          "Auth"
+        ],
+        "responses": {
+          "200": {
+            "description": "Current session identity and RBAC permissions"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "summary": "Revoke active session and clear authentication cookie",
+        "tags": [
+          "Auth"
+        ],
+        "responses": {
+          "200": {
+            "description": "Logged out"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboard/summary": {
+      "get": {
+        "summary": "Operational KPIs, 24h success rate, active runs & upcoming schedules",
+        "description": "Single call to verify overall automation health: how many jobs are active, 24-hour execution count and success rate, currently running executions, open Dead-Letter Queue failures, recent runs, and upcoming schedules.",
+        "tags": [
+          "Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "Operational KPI summary",
+            "content": {
+              "application/json": {
+                "example": {
+                  "api_version": "v1",
+                  "success": true,
+                  "data": {
+                    "kpis": {
+                      "activeJobs": 6,
+                      "totalJobs": 8,
+                      "successRate24h": 96.4,
+                      "totalRuns24h": 28,
+                      "runningNow": 1,
+                      "openFailures": 0
+                    },
+                    "schedulerEnabled": true,
+                    "recentRuns": [
+                      {
+                        "id": "run_8a3c41e920b1",
+                        "jobId": "job_1c8f02a49b11",
+                        "jobName": "Nightly ERP Export",
+                        "jobRuntime": "bash",
+                        "status": "SUCCESS",
+                        "triggerType": "SCHEDULED",
+                        "attempt": 1,
+                        "exitCode": 0,
+                        "startedAt": "2026-12-04T02:00:00.050Z",
+                        "finishedAt": "2026-12-04T02:00:03.410Z",
+                        "durationMs": 3360
+                      }
+                    ],
+                    "upcomingJobs": [],
+                    "liveRuns": []
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events/ticket": {
+      "post": {
+        "summary": "Issue 30-second single-use handshake ticket for SSE streams",
+        "tags": [
+          "Operations"
+        ],
+        "responses": {
+          "201": {
+            "description": "Single-use SSE ticket"
+          }
+        }
+      }
+    },
+    "/api/v1/events/stream": {
+      "get": {
+        "summary": "Real-time Server-Sent Events stream for live run transitions",
+        "tags": [
+          "Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "text/event-stream"
+          }
+        }
+      }
+    },
+    "/api/v1/runs": {
+      "get": {
+        "summary": "Query execution history — check if, when, and how jobs executed",
+        "description": "Returns paginated job execution records showing exact status (`SUCCESS`, `FAILED`, `RUNNING`, `TIMEOUT`, `KILLED`), timestamps (`startedAt`, `finishedAt`), `durationMs`, `exitCode`, `triggerType` (`SCHEDULED`, `MANUAL`, `API_ASYNC`, `DAG_UPSTREAM`), `attempt` count, `jobRuntime`, and remote `agentId`.",
+        "tags": [
+          "Runs"
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "Filter by execution status",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ALL",
+                "QUEUED",
+                "RUNNING",
+                "SUCCESS",
+                "FAILED",
+                "TIMEOUT",
+                "KILLED"
+              ]
+            },
+            "example": "SUCCESS"
+          },
+          {
+            "name": "jobId",
+            "in": "query",
+            "required": false,
+            "description": "Filter runs belonging to a specific job ID",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Search by job name or run ID",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 20,
+              "maximum": 200
+            },
+            "example": 20
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated list of job runs with execution metadata",
+            "content": {
+              "application/json": {
+                "example": {
+                  "api_version": "v1",
+                  "success": true,
+                  "data": [
+                    {
+                      "id": "run_8a3c41e920b1",
+                      "jobId": "job_1c8f02a49b11",
+                      "jobName": "ERP Health & Heartbeat Check",
+                      "jobRuntime": "bash",
+                      "status": "SUCCESS",
+                      "triggerType": "SCHEDULED",
+                      "attempt": 1,
+                      "exitCode": 0,
+                      "startedAt": "2026-12-04T10:00:00.120Z",
+                      "finishedAt": "2026-12-04T10:00:01.480Z",
+                      "durationMs": 1360,
+                      "agentId": null,
+                      "logStorageBackend": "db"
+                    }
+                  ],
+                  "meta": {
+                    "page": 1,
+                    "pageSize": 20,
+                    "total": 14,
+                    "totalPages": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{runId}/status": {
+      "get": {
+        "summary": "Poll single run execution status, timing & exit code",
+        "tags": [
+          "Runs",
+          "Async API"
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "run_8a3c41e920b1"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lightweight run status summary"
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{runId}/logs": {
+      "get": {
+        "summary": "Read structured stdout/stderr/system logs for a run (auto-hydrated from Garage S3)",
+        "tags": [
+          "Runs"
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "run_8a3c41e920b1"
+          },
+          {
+            "name": "full",
+            "in": "query",
+            "required": false,
+            "description": "Set `true` to hydrate complete archived logs from Deuxfleurs Garage S3 when offloaded",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Run metadata + chronological log lines",
+            "content": {
+              "application/json": {
+                "example": {
+                  "api_version": "v1",
+                  "success": true,
+                  "data": {
+                    "source": "db",
+                    "logs": [
+                      {
+                        "id": 1,
+                        "runId": "run_8a3c41e920b1",
+                        "ts": "2026-12-04T10:00:00.210Z",
+                        "stream": "stdout",
+                        "line": "[CronForge] Heartbeat OK at 2026-12-04T10:00:00Z"
+                      },
+                      {
+                        "id": 2,
+                        "runId": "run_8a3c41e920b1",
+                        "ts": "2026-12-04T10:00:01.480Z",
+                        "stream": "system",
+                        "line": "Process exited with code 0 (1360ms)"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{runId}/kill": {
+      "post": {
+        "summary": "Terminate an active run and its entire OS process group",
+        "tags": [
+          "Runs"
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Termination signal dispatched"
+          }
+        }
+      }
+    },
+    "/api/v1/jobs": {
+      "get": {
+        "summary": "List configured jobs with schedules, runtimes, status & nextRunAt",
+        "tags": [
+          "Jobs"
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Search by job name or description"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ALL",
+                "ACTIVE",
+                "PAUSED",
+                "RUNNING"
+              ]
+            }
+          },
+          {
+            "name": "runtime",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ALL",
+                "bash",
+                "python3",
+                "node",
+                "powershell",
+                "http",
+                "native_files",
+                "native_sftp",
+                "native_email"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 25
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated list of jobs"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a new versioned job (with verifiable Bash, Node & HTTP examples)",
+        "tags": [
+          "Jobs"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobCreateRequest"
+              },
+              "examples": {
+                "bashHeartbeat": {
+                  "summary": "Bash — Instant Verifiable Heartbeat",
+                  "value": {
+                    "name": "Scalar Verification Heartbeat",
+                    "description": "Created from Scalar API Explorer to verify live execution and logs.",
+                    "runtime": "bash",
+                    "cronExpression": "*/15 * * * *",
+                    "timezone": "Europe/Rome",
+                    "status": "ACTIVE",
+                    "timeoutSeconds": 30,
+                    "maxRetries": 1,
+                    "retryBackoffSec": 10,
+                    "concurrencyPolicy": "FORBID_OVERLAP",
+                    "isolationMode": "local",
+                    "scriptBody": "echo \"[CronForge] Verified execution at $(date -u +%FT%TZ)\"\nuname -a",
+                    "tags": [
+                      "scalar-demo",
+                      "health"
+                    ]
+                  }
+                },
+                "nodeMetrics": {
+                  "summary": "Node.js — JSON Telemetry & XCom Output",
+                  "value": {
+                    "name": "Node Inventory Snapshot",
+                    "description": "Emits structured metrics and XCom key-value output.",
+                    "runtime": "node",
+                    "cronExpression": "0 * * * *",
+                    "timezone": "Europe/Rome",
+                    "status": "ACTIVE",
+                    "timeoutSeconds": 45,
+                    "maxRetries": 2,
+                    "retryBackoffSec": 15,
+                    "concurrencyPolicy": "FORBID_OVERLAP",
+                    "misfirePolicy": "RUN_ONCE",
+                    "misfireGraceSec": 120,
+                    "holidayCalendar": "IT",
+                    "isolationMode": "local",
+                    "scriptBody": "console.log(JSON.stringify({ checkedAt: new Date().toISOString(), status: \"ok\", itemsProcessed: 42 }));",
+                    "tags": [
+                      "etl",
+                      "node"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Job created with a unique RFC 4122 UUID v4 id and immutable version v1 recorded"
+          },
+          "400": {
+            "description": "Zod validation or cron syntax error"
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{jobId}": {
+      "put": {
+        "summary": "Update job definition and append a new immutable version snapshot",
+        "tags": [
+          "Jobs"
+        ],
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated job"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a job and its associated schedules",
+        "tags": [
+          "Jobs"
+        ],
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted"
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{jobId}/run": {
+      "post": {
+        "summary": "Trigger immediate manual or dry-run execution of a job",
+        "description": "Copy any `id` from `GET /api/v1/jobs` (or from a job you just created with `POST /api/v1/jobs`) and call this endpoint to run it live. Then inspect the returned `run.id` via `GET /api/v1/runs/{runId}/logs`.",
+        "tags": [
+          "Jobs"
+        ],
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "11111111-1111-4111-8111-111111111101"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "example": {
+                "dryRun": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Run queued and dispatched"
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{jobId}/versions": {
+      "get": {
+        "summary": "List immutable job version history for diff & rollback",
+        "tags": [
+          "Jobs"
+        ],
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Version snapshots"
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{jobId}/rollback": {
+      "post": {
+        "summary": "Roll back job script and configuration to a previous snapshot",
+        "tags": [
+          "Jobs"
+        ],
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rolled back job"
+          }
+        }
+      }
+    },
+    "/api/v1/cron/preview": {
+      "post": {
+        "summary": "Validate a 5-field cron expression with optional holidays & blackout windows",
+        "tags": [
+          "Jobs"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CronPreviewRequest"
+              },
+              "examples": {
+                "every15MinRome": {
+                  "summary": "Every 15 minutes (Europe/Rome)",
+                  "value": {
+                    "expression": "*/15 * * * *",
+                    "timezone": "Europe/Rome",
+                    "count": 5,
+                    "holidayCalendar": "none"
+                  }
+                },
+                "businessHoursItHolidays": {
+                  "summary": "Mon–Fri 08:30 skipping IT holidays + night blackout",
+                  "value": {
+                    "expression": "30 8 * * 1-5",
+                    "timezone": "Europe/Rome",
+                    "count": 5,
+                    "holidayCalendar": "IT",
+                    "blackoutWindows": [
+                      {
+                        "id": "blk_1",
+                        "label": "Nightly freeze",
+                        "type": "daily_window",
+                        "startTime": "23:00",
+                        "endTime": "02:00"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Validated cron expression, next run ISO timestamps, and skippedSamples explaining excluded dates"
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "summary": "Prometheus metrics exposition (job counts, run totals, active locks, HA leader, latencies)",
+        "description": "Returns real-time metrics in standard Prometheus text exposition format (`text/plain; version=0.0.4`), including `cronforge_jobs_total`, `cronforge_runs_total`, `cronforge_active_runs`, `cronforge_dlq_open`, `cronforge_cluster_is_leader`, and `cronforge_process_uptime_seconds`.",
+        "tags": [
+          "Observability"
+        ],
+        "responses": {
+          "200": {
+            "description": "Prometheus text exposition payload",
+            "content": {
+              "text/plain": {
+                "example": "# HELP cronforge_jobs_total Total configured jobs by status\n# TYPE cronforge_jobs_total gauge\ncronforge_jobs_total{status=\"ACTIVE\"} 6\n# HELP cronforge_runs_total Total recorded job executions by final status\n# TYPE cronforge_runs_total counter\ncronforge_runs_total{status=\"SUCCESS\"} 42\ncronforge_runs_total{status=\"FAILED\"} 1"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/security/telemetry": {
+      "get": {
+        "summary": "Inspect OpenTelemetry OTLP/HTTP tracing config and recent W3C spans",
+        "tags": [
+          "Observability"
+        ],
+        "responses": {
+          "200": {
+            "description": "Telemetry configuration and spans"
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{jobId}/dispatch": {
+      "post": {
+        "summary": "Idempotent async job dispatch (202 Accepted) returning resultUrl & ackUrl",
+        "description": "Starts a job asynchronously and registers a versioned `cronforge.result.v1` delivery record (`PENDING`). Supply `Idempotency-Key` (header or body) to safely retry without duplicating runs. Returns `resultUrl` and `ackUrl` for protected Claim-Check consumption.",
+        "tags": [
+          "Async API"
+        ],
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "job_1c8f02a49b11"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "idem-erp-20261204-01",
+            "description": "Optional idempotency key for safe client retries"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AsyncDispatchRequest"
+              },
+              "examples": {
+                "erpBatch": {
+                  "summary": "Idempotent ERP Export with Claim-Check Result",
+                  "value": {
+                    "correlationId": "erp-batch-20261204-01",
+                    "idempotencyKey": "idem-erp-20261204-01",
+                    "dataSchema": "erp.invoice.export.v1",
+                    "resultTtlSeconds": 86400,
+                    "includeOutputInCallback": false,
+                    "envOverrides": {
+                      "BATCH_DATE": "2026-12-04"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent replay of existing run (`X-Idempotent-Replay: true`)"
+          },
+          "202": {
+            "description": "Accepted for asynchronous execution"
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{runId}/result": {
+      "get": {
+        "summary": "Protected Pull of versioned cronforge.result.v1 envelope (202 PENDING · 200 READY/CONSUMED/FAILED · 410 EXPIRED)",
+        "description": "Retrieves the structured, secret-redacted `cronforge.result.v1` envelope with SHA-256 integrity hash and Claim-Check artifact descriptors. Pass `?presign=true` when Garage S3 is configured to include short-lived SigV4 pre-signed download URLs.",
+        "tags": [
+          "Async API"
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "run_8a3c41e920b1"
+          },
+          {
+            "name": "presign",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Include short-lived Garage S3 SigV4 pre-signed GET URLs on artifact descriptors"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Versioned cronforge.result.v1 envelope (`READY`, `CONSUMED`, or `FAILED`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionedResultEnvelopeV1"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Execution still running (`delivery.state = PENDING`, check `Retry-After`)"
+          },
+          "410": {
+            "description": "Result TTL expired (`delivery.state = EXPIRED`)"
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{runId}/result/ack": {
+      "post": {
+        "summary": "Acknowledge result consumption (READY → CONSUMED) and trigger downstream State-Transition Rules",
+        "description": "Marks a completed run result as `CONSUMED` (idempotent on repeated calls), writes `result.consumed` to the Transactional Outbox + Audit Log, and triggers any matching State-Transition Rules (e.g., post-consumption cleanup job or webhook push).",
+        "tags": [
+          "Async API"
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "run_8a3c41e920b1"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "example": {
+                "note": "Ingested by ERP Billing Worker #2"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result acknowledged (`CONSUMED`)"
+          },
+          "409": {
+            "description": "Result is still `PENDING` and cannot be acknowledged yet"
+          },
+          "410": {
+            "description": "Result TTL has expired"
+          }
+        }
+      }
+    },
+    "/api/v1/async/results/by-correlation/{correlationId}": {
+      "get": {
+        "summary": "Lookup latest cronforge.result.v1 envelope by external business correlationId",
+        "tags": [
+          "Async API"
+        ],
+        "parameters": [
+          {
+            "name": "correlationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "erp-batch-20261204-01"
+          },
+          {
+            "name": "presign",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resolved cronforge.result.v1 envelope"
+          },
+          "202": {
+            "description": "Run still in progress (`PENDING`)"
+          },
+          "404": {
+            "description": "Unknown correlationId"
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{runId}/artifacts": {
+      "get": {
+        "summary": "List Claim-Check artifact descriptors for a run (Garage S3 or local store)",
+        "tags": [
+          "Async API"
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "presign",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Artifact descriptor list with SHA-256 checksums"
+          }
+        }
+      },
+      "post": {
+        "summary": "Attach a binary/file artifact to a run (stored in Garage S3 when enabled, SHA-256 verified)",
+        "tags": [
+          "Async API"
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArtifactUploadRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Artifact stored and descriptor returned"
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{runId}/artifacts/{artifactId}/download": {
+      "get": {
+        "summary": "Controlled Claim-Check artifact download (audited stream or short-lived Garage S3 SigV4 presigned URL)",
+        "description": "Enforces RBAC (`runs:read`), verifies artifact TTL, writes an immutable `ARTIFACT_DOWNLOADED` audit entry, and either streams bytes with `X-Artifact-Sha256` (default) or returns a short-lived AWS SigV4 pre-signed Garage S3 URL (`?mode=presign`) without ever exposing S3 credentials.",
+        "tags": [
+          "Async API"
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "artifactId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "stream",
+                "presign"
+              ],
+              "default": "stream"
+            },
+            "description": "`stream` returns audited bytes; `presign` returns a short-lived Garage S3 SigV4 pre-signed GET URL"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Artifact bytes (with `X-Artifact-Sha256`) or JSON pre-signed URL descriptor"
+          },
+          "410": {
+            "description": "Artifact TTL expired"
+          }
+        }
+      }
+    },
+    "/api/v1/events/outbox": {
+      "get": {
+        "summary": "Inspect Transactional Outbox events & Pluggable EventSink status (NATS JetStream native + Kafka zero-dependency adapter)",
+        "tags": [
+          "Events & Outbox"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "eventType",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "run.queued",
+                "run.started",
+                "run.succeeded",
+                "run.failed",
+                "result.ready",
+                "result.consumed",
+                "result.expired",
+                "artifact.stored"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active EventSink topology and recent Transactional Outbox events",
+            "content": {
+              "application/json": {
+                "example": {
+                  "api_version": "v1",
+                  "success": true,
+                  "data": {
+                    "sinks": [
+                      {
+                        "name": "nats-jetstream",
+                        "enabled": false,
+                        "hardDependency": false,
+                        "transport": "nats-jetstream",
+                        "detail": "Native NATS JetStream mesh (connect via NATS_URL)"
+                      },
+                      {
+                        "name": "kafka-adapter",
+                        "enabled": false,
+                        "hardDependency": false,
+                        "transport": "kafka-rest-proxy",
+                        "detail": "Zero-hard-dependency Kafka/Redpanda adapter (set KAFKA_REST_PROXY_URL)"
+                      }
+                    ],
+                    "events": [
+                      {
+                        "id": "evt_8f2a10c9",
+                        "eventType": "result.ready",
+                        "aggregateType": "job_run",
+                        "aggregateId": "run_8a3c41e920b1",
+                        "status": "PUBLISHED",
+                        "createdAt": "2026-12-04T10:00:01.500Z"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events/rules": {
+      "get": {
+        "summary": "List event-driven State-Transition Rules",
+        "tags": [
+          "Events & Outbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "Configured state-transition rules"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create an event-driven State-Transition Rule (TRIGGER_JOB, WEBHOOK_PUSH, or AUDIT_NOTE)",
+        "tags": [
+          "Events & Outbox"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateTransitionRuleRequest"
+              },
+              "examples": {
+                "postAckCleanup": {
+                  "summary": "Run cleanup job when external consumer ACKs result",
+                  "value": {
+                    "name": "Post-ACK Staging Cleanup",
+                    "enabled": true,
+                    "eventType": "result.consumed",
+                    "tagFilter": "erp",
+                    "actionType": "TRIGGER_JOB",
+                    "actionConfig": {
+                      "targetJobId": "job_cleanup_01",
+                      "passTriggerEnv": true
+                    }
+                  }
+                },
+                "auditNoteOnReady": {
+                  "summary": "Record immutable audit note whenever a result becomes READY",
+                  "value": {
+                    "name": "Compliance Note on Result Ready",
+                    "enabled": true,
+                    "eventType": "result.ready",
+                    "actionType": "AUDIT_NOTE",
+                    "actionConfig": {
+                      "message": "Verified cronforge.result.v1 envelope ready for external pull"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Rule created"
+          }
+        }
+      }
+    },
+    "/api/v1/events/rules/{ruleId}": {
+      "delete": {
+        "summary": "Delete a State-Transition Rule",
+        "tags": [
+          "Events & Outbox"
+        ],
+        "parameters": [
+          {
+            "name": "ruleId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rule deleted"
+          }
+        }
+      }
+    },
+    "/api/v1/dag/graph": {
+      "get": {
+        "summary": "Retrieve workflow DAG nodes, dependency edges & recent workflow runs",
+        "tags": [
+          "DAG"
+        ],
+        "responses": {
+          "200": {
+            "description": "DAG graph snapshot"
+          }
+        }
+      }
+    },
+    "/api/v1/dag/dependencies": {
+      "post": {
+        "summary": "Add a DAG parent-child dependency edge with automatic cycle detection",
+        "tags": [
+          "DAG"
+        ],
+        "responses": {
+          "201": {
+            "description": "Dependency created"
+          }
+        }
+      }
+    },
+    "/api/v1/workflows/{workflowRunId}/xcom": {
+      "get": {
+        "summary": "List typed XCom outputs shared across a DAG workflow run",
+        "tags": [
+          "DAG"
+        ],
+        "parameters": [
+          {
+            "name": "workflowRunId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "XCom key-value entries"
+          }
+        }
+      }
+    },
+    "/api/v1/dlq": {
+      "get": {
+        "summary": "List Dead-Letter Queue failed executions awaiting inspection or replay",
+        "tags": [
+          "DLQ"
+        ],
+        "responses": {
+          "200": {
+            "description": "DLQ entries"
+          }
+        }
+      }
+    },
+    "/api/v1/dlq/{dlqId}/replay": {
+      "post": {
+        "summary": "Replay a failed run with optional environment overrides",
+        "tags": [
+          "DLQ"
+        ],
+        "parameters": [
+          {
+            "name": "dlqId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Replay triggered"
+          }
+        }
+      }
+    },
+    "/api/v1/connectors/test": {
+      "post": {
+        "summary": "Non-blocking connection test for NAS mounts, SFTP & SMTP (enforces secrets:read)",
+        "tags": [
+          "Connectors"
+        ],
+        "responses": {
+          "200": {
+            "description": "Redacted connection test result with latency"
+          },
+          "403": {
+            "description": "Missing secrets:read permission"
+          }
+        }
+      }
+    },
+    "/api/v1/secrets": {
+      "get": {
+        "summary": "List Vault secret metadata (never returns plaintext)",
+        "tags": [
+          "Vault"
+        ],
+        "responses": {
+          "200": {
+            "description": "Secret metadata"
+          }
+        }
+      },
+      "post": {
+        "summary": "Store or update an AES-256-GCM encrypted secret",
+        "tags": [
+          "Vault"
+        ],
+        "responses": {
+          "201": {
+            "description": "Secret stored"
+          }
+        }
+      }
+    },
+    "/api/v1/security/kms/rotate": {
+      "post": {
+        "summary": "Atomically rotate KMS master key version and re-encrypt all Vault secrets zero-downtime",
+        "tags": [
+          "Vault"
+        ],
+        "responses": {
+          "200": {
+            "description": "Rotation summary"
+          }
+        }
+      }
+    },
+    "/api/v1/webhooks": {
+      "get": {
+        "summary": "List configured HMAC-SHA256 webhooks",
+        "tags": [
+          "Webhooks"
+        ],
+        "responses": {
+          "200": {
+            "description": "Webhooks list"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a webhook subscription (SSRF-guarded)",
+        "tags": [
+          "Webhooks"
+        ],
+        "responses": {
+          "201": {
+            "description": "Webhook created"
+          }
+        }
+      }
+    },
+    "/api/v1/api-keys": {
+      "get": {
+        "summary": "List active and revoked scoped API keys",
+        "tags": [
+          "API Keys"
+        ],
+        "responses": {
+          "200": {
+            "description": "API key metadata"
+          }
+        }
+      },
+      "post": {
+        "summary": "Issue a scoped API key (plaintext returned once)",
+        "tags": [
+          "API Keys"
+        ],
+        "responses": {
+          "201": {
+            "description": "Created API key"
+          }
+        }
+      }
+    },
+    "/api/v1/users": {
+      "get": {
+        "summary": "List Control Plane users and assigned RBAC roles",
+        "tags": [
+          "RBAC"
+        ],
+        "responses": {
+          "200": {
+            "description": "Users list"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a new user with scrypt-hashed credentials",
+        "tags": [
+          "RBAC"
+        ],
+        "responses": {
+          "201": {
+            "description": "Created user"
+          }
+        }
+      }
+    },
+    "/api/v1/roles": {
+      "get": {
+        "summary": "List all RBAC roles and fine-grained permissions",
+        "tags": [
+          "RBAC"
+        ],
+        "responses": {
+          "200": {
+            "description": "Roles matrix"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a custom RBAC role",
+        "tags": [
+          "RBAC"
+        ],
+        "responses": {
+          "201": {
+            "description": "Created role"
+          }
+        }
+      }
+    },
+    "/api/v1/agents": {
+      "get": {
+        "summary": "List registered Remote Agents, heartbeat health, tags & mTLS status",
+        "tags": [
+          "Fleet"
+        ],
+        "responses": {
+          "200": {
+            "description": "Agents list"
+          }
+        }
+      }
+    },
+    "/api/v1/agents/enroll": {
+      "post": {
+        "summary": "Enroll a Remote Agent using a single-use enrollment token (rate-limited)",
+        "tags": [
+          "Fleet"
+        ],
+        "security": [],
+        "responses": {
+          "201": {
+            "description": "Enrolled agent credentials"
+          },
+          "429": {
+            "description": "Rate limit exceeded"
+          }
+        }
+      }
+    },
+    "/api/v1/security/agent-releases": {
+      "get": {
+        "summary": "List Ed25519-signed Remote Agent release manifests",
+        "tags": [
+          "Fleet"
+        ],
+        "responses": {
+          "200": {
+            "description": "Release manifests"
+          }
+        }
+      },
+      "post": {
+        "summary": "Publish a new Ed25519-signed Remote Agent release manifest",
+        "tags": [
+          "Fleet"
+        ],
+        "responses": {
+          "201": {
+            "description": "Published manifest"
+          }
+        }
+      }
+    },
+    "/api/v1/security/cluster": {
+      "get": {
+        "summary": "Inspect HA leader election lease, PostgreSQL bridge & concurrency locks",
+        "tags": [
+          "High-Scale"
+        ],
+        "responses": {
+          "200": {
+            "description": "Cluster status"
+          }
+        }
+      }
+    },
+    "/api/v1/security/garage": {
+      "get": {
+        "summary": "Inspect Deuxfleurs Garage S3 log offload configuration",
+        "tags": [
+          "High-Scale"
+        ],
+        "responses": {
+          "200": {
+            "description": "Garage S3 config"
+          }
+        }
+      },
+      "put": {
+        "summary": "Update Garage S3 offload endpoint and thresholds (SSRF protected)",
+        "tags": [
+          "High-Scale"
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated config"
+          }
+        }
+      }
+    },
+    "/api/v1/security/jetstream": {
+      "get": {
+        "summary": "Inspect NATS JetStream durable stream and consumer topology",
+        "tags": [
+          "High-Scale"
+        ],
+        "responses": {
+          "200": {
+            "description": "JetStream status"
+          }
+        }
+      }
+    },
+    "/api/v1/security/migrations": {
+      "get": {
+        "summary": "Inspect applied SQLite/PostgreSQL schema migrations and SHA-256 checksums",
+        "tags": [
+          "High-Scale"
+        ],
+        "responses": {
+          "200": {
+            "description": "Migration report"
+          }
+        }
+      }
+    },
+    "/api/v1/security/backups": {
+      "post": {
+        "summary": "Create an AES-256-GCM encrypted point-in-time snapshot with SHA-256 checksum",
+        "tags": [
+          "Governance"
+        ],
+        "responses": {
+          "201": {
+            "description": "Encrypted snapshot metadata"
+          }
+        }
+      }
+    },
+    "/api/v1/audit": {
+      "get": {
+        "summary": "Query paginated tamper-evident Audit Log entries",
+        "tags": [
+          "Governance"
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit entries"
+          }
+        }
+      }
+    },
+    "/api/v1/audit/verify": {
+      "get": {
+        "summary": "Cryptographically verify the entire SHA-256 audit hash chain and Merkle batches",
+        "tags": [
+          "Governance"
+        ],
+        "responses": {
+          "200": {
+            "description": "Chain verification result"
+          }
+        }
+      }
+    }
+  }
+}

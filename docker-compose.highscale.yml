@@ -1,0 +1,177 @@
+# CronForge High-Scale Enterprise Stack (500 - 1,000+ job/min)
+# Topology: PostgreSQL 16 + NATS JetStream + Deuxfleurs Garage S3 + Split API & Scheduler Control Planes
+# Production usage (dev-tools NOT started):
+#   export CRONFORGE_MASTER_KEY="$(openssl rand -hex 32)"
+#   docker compose -f docker-compose.highscale.yml up -d --build
+# Staging / local test usage (adds optional Mailpit SMTP + SFTPGo SFTP sandbox):
+#   docker compose -f docker-compose.highscale.yml --profile dev-tools up -d --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cronforge-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cronforge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting the stack}
+      POSTGRES_DB: ${POSTGRES_DB:-cronforge}
+    command:
+      - "postgres"
+      - "-c"
+      - "max_connections=200"
+      - "-c"
+      - "shared_buffers=512MB"
+      - "-c"
+      - "effective_cache_size=1536MB"
+      - "-c"
+      - "synchronous_commit=on"
+    volumes:
+      - cronforge_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cronforge} -d ${POSTGRES_DB:-cronforge}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  nats:
+    image: nats:2.10-alpine
+    container_name: cronforge-nats-jetstream
+    restart: unless-stopped
+    command: ["-js", "-sd", "/data", "-m", "8222", "--max_payload", "8MB"]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    volumes:
+      - cronforge_nats_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  garage:
+    image: dxflrs/garage:v1.0.1
+    container_name: cronforge-garage-s3
+    restart: unless-stopped
+    ports:
+      - "3900:3900"
+      - "3903:3903"
+    volumes:
+      - ./garage.toml:/etc/garage.toml:ro
+      - cronforge_garage_meta:/var/lib/garage/meta
+      - cronforge_garage_data:/var/lib/garage/data
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  cronforge-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      CRONFORGE_ROLE: api
+      CRONFORGE_MASTER_KEY: ${CRONFORGE_MASTER_KEY:?CRONFORGE_MASTER_KEY must be set (32-byte hex/base64)}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-cronforge}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-cronforge}
+      CRONFORGE_PG_POOL_MAX: "25"
+      NATS_URL: nats://nats:4222
+      GARAGE_S3_ENDPOINT: http://garage:3900
+      GARAGE_S3_REGION: garage
+      GARAGE_S3_BUCKET: ${GARAGE_S3_BUCKET:-cronforge-logs}
+      GARAGE_S3_ACCESS_KEY: ${GARAGE_S3_ACCESS_KEY:-}
+      GARAGE_S3_SECRET_KEY: ${GARAGE_S3_SECRET_KEY:-}
+      GARAGE_S3_FORCE_PATH_STYLE: "true"
+    deploy:
+      replicas: 2
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  cronforge-scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      CRONFORGE_ROLE: scheduler
+      CRONFORGE_MASTER_KEY: ${CRONFORGE_MASTER_KEY:?CRONFORGE_MASTER_KEY must be set (32-byte hex/base64)}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-cronforge}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-cronforge}
+      CRONFORGE_PG_POOL_MAX: "20"
+      NATS_URL: nats://nats:4222
+      GARAGE_S3_ENDPOINT: http://garage:3900
+      GARAGE_S3_REGION: garage
+      GARAGE_S3_BUCKET: ${GARAGE_S3_BUCKET:-cronforge-logs}
+      GARAGE_S3_ACCESS_KEY: ${GARAGE_S3_ACCESS_KEY:-}
+      GARAGE_S3_SECRET_KEY: ${GARAGE_S3_SECRET_KEY:-}
+      GARAGE_S3_FORCE_PATH_STYLE: "true"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ==================== OPTIONAL DEV / STAGING SANDBOX (NEVER STARTED IN PROD) ====================
+  mailpit:
+    image: axllent/mailpit:v1.24
+    container_name: cronforge-dev-mailpit
+    profiles: ["dev-tools"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1025:1025" # SMTP (loopback only)
+      - "127.0.0.1:8025:8025" # Webmail UI (loopback only)
+    environment:
+      MP_SMTP_AUTH: "${DEV_MAILPIT_USER:?Set DEV_MAILPIT_USER in .env}:${DEV_MAILPIT_PASS:?Set DEV_MAILPIT_PASS in .env}"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+      MP_MAX_MESSAGES: "500"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8025/livez"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  sftpgo:
+    image: drakkan/sftpgo:v2.6.6
+    container_name: cronforge-dev-sftpgo
+    profiles: ["dev-tools"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:2022:2022" # SFTP/SSH2 (loopback only)
+      - "127.0.0.1:8085:8080" # Admin & WebClient UI (loopback only)
+    environment:
+      SFTPGO_DEFAULT_ADMIN_USERNAME: "${DEV_SFTPGO_ADMIN_USER:?Set DEV_SFTPGO_ADMIN_USER in .env}"
+      SFTPGO_DEFAULT_ADMIN_PASSWORD: "${DEV_SFTPGO_ADMIN_PASS:?Set DEV_SFTPGO_ADMIN_PASS in .env}"
+      SFTPGO_FTPD__BINDINGS__0__PORT: "0" # Disable plaintext FTP; SFTP (SSH2) only
+    volumes:
+      - cronforge_sftpgo_data:/srv/sftpgo
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  cronforge_pg_data:
+  cronforge_nats_data:
+  cronforge_garage_meta:
+  cronforge_garage_data:
+  cronforge_sftpgo_data:
