@@ -136,6 +136,7 @@ export const translations = {
       allowedMounts: 'Cartelle host autorizzate',
       executionTarget: 'Nodo di esecuzione',
       targetLocal: 'Locale',
+      targetPlaceholderHint: 'vuoto = locale, oppure tag es. lan-milano',
       changeNote: 'Nota versione',
       rollback: 'Ripristina questa versione',
       scriptCode: 'Codice script',
@@ -280,6 +281,17 @@ export const translations = {
       actorFilter: 'Filtra per utente...',
       actionFilter: 'Filtra per azione...',
     },
+    jobTemplates: {
+      'biz-backup-archive': { label: 'Backup & Archiviazione Notturna (SHA-256 + Rotazione)', category: 'Backup' },
+      'biz-log-cleanup': { label: 'Pulizia Log e File Temporanei Scaduti', category: 'Manutenzione' },
+      'biz-health-monitor': { label: 'Controllo Salute Servizi & Spazio Disco', category: 'Monitoring' },
+      'biz-data-quality': { label: 'Validazione & Pulizia Dati CSV/JSON (ETL)', category: 'Dati' },
+      'biz-api-erp-sync': { label: 'Sincronizzazione API / ERP Esterno (con Idempotenza)', category: 'Integrazioni' },
+      'native-files-zip': { label: 'Nativo (Zero Script) — Comprimi & Rinomina Cartella', category: 'Native' },
+      'native-sftp-sync': { label: 'Nativo (Zero Script) — Scambio File SFTP Partner', category: 'Native' },
+      'native-smtp-zip': { label: 'Nativo (Zero Script) — Invio Email Report con Zip', category: 'Native' },
+      'win-powershell': { label: 'Windows PowerShell — Rotazione Log & Copia Cartella', category: 'Windows' },
+    },
   },
   en: {
     appTagline: 'Automation, scheduling, and operational control for jobs',
@@ -414,6 +426,7 @@ export const translations = {
       allowedMounts: 'Allowlisted host directories',
       executionTarget: 'Execution target',
       targetLocal: 'Local',
+      targetPlaceholderHint: 'empty = local, or a tag such as lan-milan',
       changeNote: 'Version note',
       rollback: 'Restore this version',
       scriptCode: 'Script source',
@@ -558,10 +571,24 @@ export const translations = {
       actorFilter: 'Filter by user...',
       actionFilter: 'Filter by action...',
     },
+    jobTemplates: {
+      'biz-backup-archive': { label: 'Nightly Backup & Archive (SHA-256 + Rotation)', category: 'Backup' },
+      'biz-log-cleanup': { label: 'Expired Log and Temp File Cleanup', category: 'Maintenance' },
+      'biz-health-monitor': { label: 'Service Health & Disk Space Check', category: 'Monitoring' },
+      'biz-data-quality': { label: 'CSV/JSON Data Validation & Cleanup (ETL)', category: 'Data' },
+      'biz-api-erp-sync': { label: 'External API / ERP Sync (Idempotent)', category: 'Integrations' },
+      'native-files-zip': { label: 'Native (No Script) — Compress & Rename Folder', category: 'Native' },
+      'native-sftp-sync': { label: 'Native (No Script) — Partner SFTP File Exchange', category: 'Native' },
+      'native-smtp-zip': { label: 'Native (No Script) — Email Report with Zip', category: 'Native' },
+      'win-powershell': { label: 'Windows PowerShell — Log Rotation & Folder Copy', category: 'Windows' },
+    },
   },
 } as const;
 
 export type TranslationDict = typeof translations.it;
+
+/** Identifiers of the job templates offered in the Jobs editor (see components/jobs/jobTemplates.ts). */
+export type TemplateId = keyof TranslationDict['jobTemplates'];
 
 interface I18nContextValue {
   lang: Language;

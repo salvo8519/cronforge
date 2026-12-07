@@ -38,7 +38,7 @@ import {
   computeLineDiff,
   DEFAULT_IMAGES,
   isNativeRuntime,
-  SCRIPT_TEMPLATES,
+  getScriptTemplates,
   type OperationalTemplate,
   type ScriptOnlyRuntime,
 } from '../components/jobs/jobTemplates';
@@ -53,6 +53,7 @@ interface JobsPageProps {
 
 export function JobsPage({ canWrite, canRun, canDelete, onOpenLogs, onJobsChanged }: JobsPageProps) {
   const { t, lang } = useI18n();
+  const scriptTemplates = useMemo(() => getScriptTemplates(lang), [lang]);
   const { pushToast } = useToast();
   const [jobs, setJobs] = useState<JobItem[]>([]);
   const [dagJobs, setDagJobs] = useState<JobItem[]>([]);
@@ -112,7 +113,7 @@ export function JobsPage({ canWrite, canRun, canDelete, onOpenLogs, onJobsChange
   const [networkMode, setNetworkMode] = useState<ContainerNetworkMode>('none');
   const [selectedMountIds, setSelectedMountIds] = useState<string[]>([]);
   const [targetAgentTag, setTargetAgentTag] = useState('');
-  const [scriptBody, setScriptBody] = useState(SCRIPT_TEMPLATES[1].body);
+  const [scriptBody, setScriptBody] = useState(() => getScriptTemplates(lang)[1].body);
   const [httpUrl, setHttpUrl] = useState('');
   const [httpMethod, setHttpMethod] = useState('GET');
   const [changeNote, setChangeNote] = useState('');
@@ -207,7 +208,7 @@ export function JobsPage({ canWrite, canRun, canDelete, onOpenLogs, onJobsChange
     setNetworkMode('none');
     setSelectedMountIds([]);
     setTargetAgentTag('');
-    setScriptBody(SCRIPT_TEMPLATES[1].body);
+    setScriptBody(scriptTemplates[1].body);
     setHttpUrl('');
     setHttpMethod('GET');
     setChangeNote('Initial version');
@@ -830,7 +831,7 @@ export function JobsPage({ canWrite, canRun, canDelete, onOpenLogs, onJobsChange
                   <span className="text-[11px] text-[var(--text-muted)]">{t.jobs.templates}:</span>
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  {SCRIPT_TEMPLATES.map((tpl) => (
+                  {scriptTemplates.map((tpl) => (
                     <button
                       key={tpl.id}
                       type="button"
@@ -958,7 +959,7 @@ export function JobsPage({ canWrite, canRun, canDelete, onOpenLogs, onJobsChange
                       list="cf-agent-tags-list"
                       value={targetAgentTag}
                       onChange={(e) => setTargetAgentTag(e.target.value)}
-                      placeholder={`${t.jobs.targetLocal} (vuoto = locale, oppure tag es. lan-milano)`}
+                      placeholder={`${t.jobs.targetLocal} (${t.jobs.targetPlaceholderHint})`}
                       className="w-full px-3 py-2 text-xs font-mono rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
                     />
                     <datalist id="cf-agent-tags-list">
