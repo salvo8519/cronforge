@@ -2,6 +2,9 @@
 
 Thank you for your interest in contributing to CronForge!
 
+AI coding agents (Claude Code, Codex, Copilot and others) follow [AGENTS.md](./AGENTS.md), which holds
+the commands and rules for automated work on this repository. This guide is for human contributors.
+
 ## Local Development Setup
 
 1. Fork the repository on GitHub and clone your fork.
