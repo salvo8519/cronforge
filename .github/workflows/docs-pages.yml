@@ -3,6 +3,7 @@ name: Deploy Documentation (Zensical -> GitHub Pages)
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -24,7 +25,7 @@ jobs:
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: '22'
           cache: npm
 
       - name: Setup Python 3.12 (for Zensical)
@@ -36,8 +37,11 @@ jobs:
         run: pip install --upgrade zensical
 
       - name: Configure GitHub Pages metadata
+        if: github.event_name != 'pull_request'
         id: pages
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
 
       - name: Install Node dependencies (for docs:sync extraction)
         run: npm ci
@@ -46,11 +50,13 @@ jobs:
         run: npm run docs:build
 
       - name: Upload GitHub Pages artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
           path: docs-site/site
 
   deploy:
+    if: github.event_name != 'pull_request'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

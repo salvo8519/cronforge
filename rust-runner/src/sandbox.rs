@@ -6,9 +6,12 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+static RUN_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(unix)]
 mod platform {
@@ -22,8 +25,11 @@ mod platform {
 
     const KILL_GRACE_MS: u64 = 500;
 
-    pub fn safe_minimal_path() -> String {
-        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string()
+    pub fn apply_safe_env(cmd: &mut Command, run_dir: &Path) {
+        cmd.env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            .env("HOME", run_dir)
+            .env("TMPDIR", run_dir)
+            .env("TEMP", run_dir);
     }
 
     pub fn set_owner_only_permissions(path: &Path) -> Result<(), String> {
@@ -79,10 +85,35 @@ mod platform {
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
 
-    pub fn safe_minimal_path() -> String {
-        std::env::var("PATH").unwrap_or_else(|_| {
+    pub fn apply_safe_env(cmd: &mut Command, run_dir: &Path) {
+        let path = std::env::var("PATH").unwrap_or_else(|_| {
             "C:\\Windows\\System32;C:\\Windows\\System32\\WindowsPowerShell\\v1.0".to_string()
-        })
+        });
+        cmd.env("PATH", path)
+            .env("HOME", run_dir)
+            .env("USERPROFILE", run_dir)
+            .env("TMPDIR", run_dir)
+            .env("TMP", run_dir)
+            .env("TEMP", run_dir);
+
+        // Preserve core Windows OS variables required by PowerShell, cmd, and Win32 subsystems
+        for key in [
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "PATHEXT",
+            "SYSTEMDRIVE",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "COMMONPROGRAMFILES",
+            "PROCESSOR_ARCHITECTURE",
+            "NUMBER_OF_PROCESSORS",
+            "OS",
+        ] {
+            if let Ok(val) = std::env::var(key) {
+                cmd.env(key, val);
+            }
+        }
     }
 
     pub fn set_owner_only_permissions(_path: &Path) -> Result<(), String> {
@@ -160,18 +191,25 @@ fn emit_log_event<W: Write>(writer: &Arc<Mutex<W>>, run_id: &str, stream: &str, 
     }
 }
 
-fn create_isolated_run_dir(spec: &JobSpec) -> Result<PathBuf, String> {
-    let base = match &spec.working_dir {
-        Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
-        _ => std::env::temp_dir().join(format!(
-            "cronforge-rust-{}-{}",
-            spec.run_id.replace(|c: char| !c.is_ascii_alphanumeric(), "_"),
-            std::process::id()
-        )),
+fn create_isolated_run_dir(spec: &JobSpec) -> Result<(PathBuf, bool), String> {
+    let (base, should_cleanup) = match &spec.working_dir {
+        Some(dir) if !dir.trim().is_empty() => (PathBuf::from(dir), false),
+        _ => {
+            let seq = RUN_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0);
+            let dir = std::env::temp_dir().join(format!(
+                "cronforge-rust-{}-{}-{}-{}",
+                spec.run_id.replace(|c: char| !c.is_ascii_alphanumeric(), "_"),
+                std::process::id(),
+                seq,
+                nanos
+            ));
+            (dir, true)
+        }
     };
     fs::create_dir_all(&base).map_err(|e| format!("Failed to create run directory: {}", e))?;
     platform::set_owner_only_permissions(&base)?;
-    Ok(base)
+    Ok((base, should_cleanup))
 }
 
 pub fn execute_job<W: Write + Send + 'static>(
@@ -198,7 +236,7 @@ pub fn execute_job<W: Write + Send + 'static>(
         };
     }
 
-    let run_dir = match create_isolated_run_dir(spec) {
+    let (run_dir, should_cleanup) = match create_isolated_run_dir(spec) {
         Ok(d) => d,
         Err(err) => {
             return ExecutionReport {
@@ -220,7 +258,9 @@ pub fn execute_job<W: Write + Send + 'static>(
 
     let cleanup_dir = run_dir.clone();
     let report = run_in_sandbox(spec, &run_dir, &script_sha256, start, log_sink);
-    let _ = fs::remove_dir_all(&cleanup_dir);
+    if should_cleanup {
+        let _ = fs::remove_dir_all(&cleanup_dir);
+    }
     report
 }
 
@@ -282,12 +322,9 @@ fn run_in_sandbox<W: Write + Send + 'static>(
     }
 
     cmd.current_dir(run_dir)
-        .env_clear()
-        .env("PATH", platform::safe_minimal_path())
-        .env("HOME", run_dir)
-        .env("TMPDIR", run_dir)
-        .env("TEMP", run_dir)
-        .env("CRONFORGE_RUN_ID", &spec.run_id)
+        .env_clear();
+    platform::apply_safe_env(&mut cmd, run_dir);
+    cmd.env("CRONFORGE_RUN_ID", &spec.run_id)
         .env("CRONFORGE_JOB_ID", &spec.job_id)
         .env("CRONFORGE_DRY_RUN", if spec.dry_run { "1" } else { "0" })
         .stdin(Stdio::null())

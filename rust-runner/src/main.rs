@@ -67,18 +67,29 @@ mod tests {
     use crate::contract::{Runtime, CONTRACT_VERSION};
     use std::collections::HashMap;
 
-    fn base_spec(script: &str) -> JobSpec {
+    fn native_runtime() -> Runtime {
+        #[cfg(windows)]
+        {
+            Runtime::Powershell
+        }
+        #[cfg(not(windows))]
+        {
+            Runtime::Bash
+        }
+    }
+
+    fn base_spec(run_id: &str, script: &str) -> JobSpec {
         JobSpec {
             contract_version: CONTRACT_VERSION.to_string(),
-            run_id: "test-run-01".to_string(),
+            run_id: run_id.to_string(),
             job_id: "test-job-01".to_string(),
-            runtime: Runtime::Bash,
+            runtime: native_runtime(),
             script_body: script.to_string(),
             args: vec![],
             env: HashMap::new(),
             redact_values: vec![],
             working_dir: None,
-            timeout_ms: 5_000,
+            timeout_ms: 15_000,
             max_output_bytes: 65_536,
             dry_run: false,
         }
@@ -86,71 +97,96 @@ mod tests {
 
     #[test]
     fn executes_bash_success_and_streams_jsonl() {
-        let mut spec = base_spec("#!/usr/bin/env bash\nset -euo pipefail\necho \"hello $TARGET_ENV\"");
+        #[cfg(windows)]
+        let script = "Write-Output \"hello $env:TARGET_ENV\"";
+        #[cfg(not(windows))]
+        let script = "#!/usr/bin/env bash\nset -euo pipefail\necho \"hello $TARGET_ENV\"";
+
+        let mut spec = base_spec("test-run-success", script);
         spec.env.insert("TARGET_ENV".to_string(), "staging".to_string());
         let sink = Arc::new(Mutex::new(Vec::<u8>::new()));
         let report = sandbox::execute_job(&spec, Arc::clone(&sink));
 
-        assert_eq!(report.status, RunStatus::Success);
+        assert_eq!(report.status, RunStatus::Success, "report={:?}", report);
         assert_eq!(report.exit_code, Some(0));
         assert!(!report.timed_out);
         let logs = String::from_utf8(sink.lock().unwrap().clone()).unwrap();
-        assert!(logs.contains("hello staging"));
+        assert!(logs.contains("hello staging"), "logs={}", logs);
     }
 
     #[test]
     fn captures_nonzero_exit_code() {
-        let spec = base_spec("#!/usr/bin/env bash\necho 'failing' >&2\nexit 42");
+        #[cfg(windows)]
+        let script = "[Console]::Error.WriteLine('failing')\nexit 42";
+        #[cfg(not(windows))]
+        let script = "#!/usr/bin/env bash\necho 'failing' >&2\nexit 42";
+
+        let spec = base_spec("test-run-nonzero", script);
         let sink = Arc::new(Mutex::new(Vec::<u8>::new()));
         let report = sandbox::execute_job(&spec, Arc::clone(&sink));
 
-        assert_eq!(report.status, RunStatus::Failed);
+        assert_eq!(report.status, RunStatus::Failed, "report={:?}", report);
         assert_eq!(report.exit_code, Some(42));
         let logs = String::from_utf8(sink.lock().unwrap().clone()).unwrap();
-        assert!(logs.contains("\"stream\":\"stderr\""));
+        assert!(logs.contains("\"stream\":\"stderr\""), "logs={}", logs);
     }
 
     #[test]
     fn enforces_hard_timeout_and_kills_process_group() {
-        let mut spec = base_spec("#!/usr/bin/env bash\nsleep 15");
-        spec.timeout_ms = 250;
+        #[cfg(windows)]
+        let (script, timeout_ms, max_duration_ms) = ("Start-Sleep -Seconds 15", 500_u64, 10_000_u128);
+        #[cfg(not(windows))]
+        let (script, timeout_ms, max_duration_ms) = ("#!/usr/bin/env bash\nsleep 15", 250_u64, 5_000_u128);
+
+        let mut spec = base_spec("test-run-timeout", script);
+        spec.timeout_ms = timeout_ms;
         let sink = Arc::new(Mutex::new(Vec::<u8>::new()));
         let report = sandbox::execute_job(&spec, Arc::clone(&sink));
 
-        assert_eq!(report.status, RunStatus::Timeout);
+        assert_eq!(report.status, RunStatus::Timeout, "report={:?}", report);
         assert!(report.timed_out);
-        assert!(report.duration_ms < 5_000);
+        assert!(report.duration_ms < max_duration_ms, "duration_ms={}", report.duration_ms);
     }
 
     #[test]
     fn redacts_secrets_in_output_streams() {
-        let mut spec = base_spec("#!/usr/bin/env bash\necho \"token=$SECRET_KEY\"");
+        #[cfg(windows)]
+        let script = "Write-Output \"token=$env:SECRET_KEY\"";
+        #[cfg(not(windows))]
+        let script = "#!/usr/bin/env bash\necho \"token=$SECRET_KEY\"";
+
+        let mut spec = base_spec("test-run-redact", script);
         spec.env.insert("SECRET_KEY".to_string(), "ultra_sensitive_999".to_string());
         spec.redact_values = vec!["ultra_sensitive_999".to_string()];
         let sink = Arc::new(Mutex::new(Vec::<u8>::new()));
         let report = sandbox::execute_job(&spec, Arc::clone(&sink));
 
-        assert_eq!(report.status, RunStatus::Success);
+        assert_eq!(report.status, RunStatus::Success, "report={:?}", report);
         let logs = String::from_utf8(sink.lock().unwrap().clone()).unwrap();
-        assert!(logs.contains("***REDACTED***"));
-        assert!(!logs.contains("ultra_sensitive_999"));
+        assert!(logs.contains("***REDACTED***"), "logs={}", logs);
+        assert!(!logs.contains("ultra_sensitive_999"), "logs={}", logs);
     }
 
     #[test]
     fn executes_dry_run_syntax_validation_without_running_body() {
-        let mut spec = base_spec("#!/usr/bin/env bash\necho 'SHOULD_NOT_RUN'\nexit 1");
+        #[cfg(windows)]
+        let script = "Write-Output 'SHOULD_NOT_RUN'\nexit 1";
+        #[cfg(not(windows))]
+        let script = "#!/usr/bin/env bash\necho 'SHOULD_NOT_RUN'\nexit 1";
+
+        let mut spec = base_spec("test-run-dryrun", script);
         spec.dry_run = true;
         let sink = Arc::new(Mutex::new(Vec::<u8>::new()));
         let report = sandbox::execute_job(&spec, Arc::clone(&sink));
 
-        assert_eq!(report.status, RunStatus::Success);
+        assert_eq!(report.status, RunStatus::Success, "report={:?}", report);
         let logs = String::from_utf8(sink.lock().unwrap().clone()).unwrap();
-        assert!(!logs.contains("SHOULD_NOT_RUN"));
+        assert!(!logs.contains("SHOULD_NOT_RUN"), "logs={}", logs);
     }
 
     #[test]
     fn rejects_invalid_contract_version() {
-        let mut spec = base_spec("echo ok");
+        let mut spec = base_spec("test-run-invalid-contract", "echo ok");
         spec.contract_version = "2.0".to_string();
         let err = spec.validate().unwrap_err();
         assert!(err.contains("Unsupported contract_version"));

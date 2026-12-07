@@ -52,7 +52,7 @@ jobs:
         run: cargo build --release
 
       - name: Install build dependencies (reproducible lockfile)
-        run: npm ci --legacy-peer-deps
+        run: npm ci
 
       - name: Download & verify private Node.js 22 Windows x64 runtime
         shell: pwsh
@@ -98,12 +98,15 @@ jobs:
             "installer\windows\cronforge.iss"
 
       - name: Optional Authenticode Code Signing & Verification
-        if: ${{ secrets.WINDOWS_CERT_BASE64 != '' && secrets.WINDOWS_CERT_PASSWORD != '' }}
         shell: pwsh
         env:
           WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
+          if (-not $env:WINDOWS_CERT_BASE64 -or -not $env:WINDOWS_CERT_PASSWORD) {
+            Write-Host "Windows Authenticode secrets not configured; skipping installer signing."
+            exit 0
+          }
           $installer = "release\installers\CronForge-Setup-${{ needs.resolve-version.outputs.tag }}-x64.exe"
           [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
@@ -145,7 +148,7 @@ jobs:
         run: cargo build --release --target ${{ matrix.rust_target }}
 
       - name: Install build dependencies (reproducible lockfile)
-        run: npm ci --legacy-peer-deps
+        run: npm ci
 
       - name: Download & verify private Node.js 22 macOS (${{ matrix.node_arch }}) runtime
         run: |
@@ -182,7 +185,6 @@ jobs:
             --out "release/installers/CronForge-${{ needs.resolve-version.outputs.tag }}-macos-${{ matrix.arch }}.pkg"
 
       - name: Optional Apple Developer ID Installer Signing & Notarization
-        if: ${{ secrets.APPLE_INSTALLER_CERT_BASE64 != '' && secrets.APPLE_INSTALLER_CERT_PASSWORD != '' && secrets.APPLE_INSTALLER_IDENTITY != '' }}
         env:
           APPLE_INSTALLER_CERT_BASE64: ${{ secrets.APPLE_INSTALLER_CERT_BASE64 }}
           APPLE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
@@ -191,6 +193,10 @@ jobs:
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
           APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
         run: |
+          if [[ -z "$APPLE_INSTALLER_CERT_BASE64" || -z "$APPLE_INSTALLER_CERT_PASSWORD" || -z "$APPLE_INSTALLER_IDENTITY" ]]; then
+            echo "Apple Developer ID secrets not configured; skipping macOS .pkg signing and notarization."
+            exit 0
+          fi
           PKG="release/installers/CronForge-${{ needs.resolve-version.outputs.tag }}-macos-${{ matrix.arch }}.pkg"
           echo "$APPLE_INSTALLER_CERT_BASE64" | base64 --decode > cert.p12
           security create-keychain -p build-keychain build.keychain
@@ -237,7 +243,7 @@ jobs:
         run: cargo build --release
 
       - name: Install build dependencies (reproducible lockfile)
-        run: npm ci --legacy-peer-deps
+        run: npm ci
 
       - name: Download & verify private Node.js 22 Linux x64 runtime
         run: |
@@ -302,6 +308,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Normalize lowercase GHCR repository name
+        id: image
+        run: echo "repo=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
       - name: Build & push multi-arch Docker image to ghcr.io
         uses: docker/build-push-action@v6
         with:
@@ -309,8 +319,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}:${{ needs.resolve-version.outputs.tag }}
-            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ steps.image.outputs.repo }}:${{ needs.resolve-version.outputs.tag }}
+            ghcr.io/${{ steps.image.outputs.repo }}:latest
 
   publish-release:
     needs: [resolve-version, build-windows-x64, build-macos, build-linux]
