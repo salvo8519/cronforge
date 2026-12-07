@@ -14,6 +14,10 @@ data/
 *.db-shm
 *.corrupt-*
 release-artifacts/
+release/
+
+# Rust runner build output
+rust-runner/target/
 
 # Local tooling & temporary uploads
 .aistudio/
