@@ -25,7 +25,6 @@ export const translations = {
       securitySandbox: 'Sandbox',
       securityAgents: 'Agent',
       securityCluster: 'Cluster',
-      securityReleases: 'Release',
       securitySso: 'SSO',
       securityKms: 'KMS',
       securityBackups: 'Backup',
@@ -253,10 +252,6 @@ export const translations = {
           title: 'Cluster',
           subtitle: 'Alta affidabilità, leader election PostgreSQL, protezione endpoint operativi, migrazioni schema e tracing OpenTelemetry.',
         },
-        distribution: {
-          title: 'Release',
-          subtitle: 'Identità di distribuzione, installer nativi zero-prerequisiti e pre-configurazione guidata per server e agent.',
-        },
         oidc: {
           title: 'SSO',
           subtitle: 'Autenticazione aziendale federata tramite OpenID Connect con verifica JWKS e protezione PKCE S256.',
@@ -306,7 +301,6 @@ export const translations = {
       securitySandbox: 'Sandbox',
       securityAgents: 'Agents',
       securityCluster: 'Cluster',
-      securityReleases: 'Releases',
       securitySso: 'SSO',
       securityKms: 'KMS',
       securityBackups: 'Backups',
@@ -533,10 +527,6 @@ export const translations = {
         cluster: {
           title: 'Cluster',
           subtitle: 'High availability, PostgreSQL leader election, operational endpoint hardening, schema migrations, and OpenTelemetry tracing.',
-        },
-        distribution: {
-          title: 'Releases',
-          subtitle: 'Release distribution settings, zero-prerequisite native installers, and guided setup wizards for servers and agents.',
         },
         oidc: {
           title: 'SSO',

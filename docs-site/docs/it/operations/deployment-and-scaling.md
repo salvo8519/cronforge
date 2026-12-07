@@ -5,7 +5,7 @@ CronForge supporta una progressione operativa graduale: avvio in 60 secondi su u
 ## 1. Sviluppo Locale (SQLite WAL Zero-Config)
 
 ```bash
-git clone https://github.com/<your-username>/cronforge.git
+git clone https://github.com/salvo8519/cronforge.git
 cd cronforge
 cp .env.example .env
 npm install

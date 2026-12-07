@@ -1,16 +1,35 @@
-# CronForge
+---
+title: CronForge
+hide:
+  - toc
+---
 
-**Piattaforma aziendale centralizzata per pianificare, eseguire, monitorare e governare i processi automatici ricorrenti — in sicurezza e sotto il tuo pieno controllo.**
+<div class="cf-hero" markdown>
 
-<img src="assets/cronforge-banner.jpg" alt="CronForge — Piattaforma Aziendale di Automazione" class="cf-banner" />
+<img src="assets/logo.svg" alt="CronForge" class="cf-hero-logo" />
 
-<div class="cf-cta-row">
-  <a href="api-reference/" class="cf-btn cf-btn-primary">Documentazione API (Scalar)</a>
-  <a href="architecture/system-and-backend/" class="cf-btn cf-btn-secondary">Architettura Backend</a>
-  <a href="architecture/async-events-and-results/" class="cf-btn cf-btn-secondary">Risultati Asincroni &amp; Event Bus</a>
-  <a href="security/enterprise-security/" class="cf-btn cf-btn-secondary">Sicurezza Enterprise</a>
-  <a href="../" class="cf-btn cf-btn-secondary">English Version (EN)</a>
+<h1 class="cf-hero-title">CronForge</h1>
+
+<p class="cf-hero-subtitle">Automazione enterprise e orchestrazione processi.</p>
+
+<p class="cf-hero-lead">Dagli script ERP ricorrenti ai workflow ibridi cloud e on-prem — sulla tua infrastruttura.</p>
+
+<p class="cf-hero-desc">CronForge raccoglie tutte le automazioni aziendali e IT ricorrenti in un unico control plane self-hosted. Pianificazioni con calendari festivi, workflow visuali, log in tempo reale, Vault cifrato AES-256-GCM, governance RBAC granulare e audit log verificabile — progettato per partire su un solo server e scalare a un cluster ad alta disponibilità.</p>
+
+<div class="cf-hero-actions">
+  <a href="operations/deployment-and-scaling/" class="cf-btn cf-btn-primary">Inizia subito</a>
+  <a href="api-reference/" class="cf-btn cf-btn-secondary">Riferimento API</a>
 </div>
+
+<div class="cf-hero-cmd" markdown>
+```bash
+git clone https://github.com/salvo8519/cronforge.git && cd cronforge && npm install && npm run dev
+```
+</div>
+
+</div>
+
+---
 
 ## Sintesi Esecutiva e Proposta di Valore
 

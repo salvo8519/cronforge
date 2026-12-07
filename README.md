@@ -1,41 +1,41 @@
 <div align="center">
 
-<img src="./docs-site/assets/cronforge-banner.jpg" alt="CronForge — Enterprise Automation & Job Orchestration Platform" width="100%" />
-
-# CronForge
-
-**Centralized enterprise automation platform to schedule, execute, monitor, and govern recurring business processes — securely, on your own infrastructure.**
+<img src="./docs-site/assets/cronforge-banner.svg" alt="CronForge — Enterprise automation and job orchestration" width="100%" />
 
 <p>
-  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.x_Strict-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" /></a>
-  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-22+-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22+" /></a>
-  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19-0F172A?style=flat-square&logo=react&logoColor=61DAFB" alt="React 19" /></a>
-  <a href="https://tailwindcss.com/"><img src="https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" alt="Tailwind CSS 4" /></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-PGID_Runner-DEA584?style=flat-square&logo=rust&logoColor=black" alt="Rust Runner" /></a>
-  <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/SQLite-WAL_Default-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite WAL" /></a>
-  <a href="https://www.postgresql.org/"><img src="https://img.shields.io/badge/PostgreSQL-16_HA-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 16" /></a>
+  <strong>English</strong> &nbsp;·&nbsp; <a href="./README.it.md">Italiano</a>
 </p>
+
+<h2>The self-hosted automation control plane for enterprise operations.</h2>
+
 <p>
-  <a href="https://nats.io/"><img src="https://img.shields.io/badge/NATS-JetStream_Native-27AAE1?style=flat-square&logo=natsdotio&logoColor=white" alt="NATS JetStream Native" /></a>
-  <a href="#async-result-delivery-claim-check-artifacts--pluggable-event-bus"><img src="https://img.shields.io/badge/Kafka%2FRedpanda-Ready_(Zero_Lock--In)-231F20?style=flat-square&logo=apachekafka&logoColor=white" alt="Kafka Ready Zero Lock-In" /></a>
-  <a href="https://garagehq.deuxfleurs.fr/"><img src="https://img.shields.io/badge/Garage-S3_Claim--Check-1E293B?style=flat-square&logo=amazons3&logoColor=white" alt="Garage S3 Claim-Check" /></a>
-  <a href="https://prometheus.io/"><img src="https://img.shields.io/badge/Prometheus-Metrics-E6522C?style=flat-square&logo=prometheus&logoColor=white" alt="Prometheus" /></a>
-  <a href="https://opentelemetry.io/"><img src="https://img.shields.io/badge/OpenTelemetry-OTLP-425CC7?style=flat-square&logo=opentelemetry&logoColor=white" alt="OpenTelemetry" /></a>
-  <a href="https://www.docker.com/"><img src="https://img.shields.io/badge/Docker-Compose_HA-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" /></a>
-  <a href="https://scalar.com/"><img src="https://img.shields.io/badge/OpenAPI_3.1-Scalar_EN%2FIT-3B82F6?style=flat-square&logo=openapiinitiative&logoColor=white" alt="Scalar OpenAPI 3.1 EN/IT" /></a>
-  <a href="https://your-username.github.io/cronforge/"><img src="https://img.shields.io/badge/Documentation-EN%2FIT-1D4ED8?style=flat-square&logo=markdown&logoColor=white" alt="Documentation EN/IT" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-2563EB?style=flat-square" alt="License: Apache-2.0" /></a>
+  Your teams define the schedules and workflows. CronForge runs them reliably —<br />
+  with holiday calendars, live logs, encrypted secrets, RBAC, and cryptographic audit trails on your own infrastructure.
 </p>
 
 <p>
-  <strong>
-    <a href="https://your-username.github.io/cronforge/">Documentation (EN / IT)</a> &nbsp;·&nbsp;
-    <a href="https://your-username.github.io/cronforge/scalar.html">API Reference — Scalar (EN / IT)</a> &nbsp;·&nbsp;
-    <a href="#product-showcase">Product Showcase</a> &nbsp;·&nbsp;
-    <a href="#executive-summary--value-proposition">Value Proposition</a> &nbsp;·&nbsp;
-    <a href="#why-it-matters-architecturally">Architectural Depth</a> &nbsp;·&nbsp;
-    <a href="#quick-start-local-development">Quick Start</a>
-  </strong>
+  <a href="https://salvo8519.github.io/cronforge/"><img src="https://img.shields.io/badge/docs-EN%20%C2%B7%20IT-1D4ED8?style=flat" alt="Docs EN · IT" /></a>
+  <a href="https://salvo8519.github.io/cronforge/scalar.html"><img src="https://img.shields.io/badge/API-OpenAPI_3.1_%C2%B7_Scalar-2563EB?style=flat" alt="OpenAPI 3.1 Scalar" /></a>
+  <a href="#verified-benchmarks--automated-test-suite"><img src="https://img.shields.io/badge/tests-43_passing-2EA043?style=flat" alt="Tests 43 passing" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-D97706?style=flat" alt="License Apache-2.0" /></a>
+</p>
+
+<p>
+  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.x-1E3A5F?style=flat&logo=typescript&logoColor=white" alt="TypeScript" /></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-22+-1E3A5F?style=flat&logo=nodedotjs&logoColor=white" alt="Node.js 22+" /></a>
+  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19-1E3A5F?style=flat&logo=react&logoColor=61DAFB" alt="React 19" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/runner-Rust_PGID-1E3A5F?style=flat&logo=rust&logoColor=white" alt="Rust PGID Runner" /></a>
+  <a href="https://www.postgresql.org/"><img src="https://img.shields.io/badge/storage-SQLite_%7C_PostgreSQL_HA-1E3A5F?style=flat" alt="SQLite and PostgreSQL HA" /></a>
+  <a href="#async-result-delivery-claim-check-artifacts--pluggable-event-bus"><img src="https://img.shields.io/badge/event_bus-NATS_%7C_Kafka_ready-0D9488?style=flat" alt="NATS and Kafka Ready" /></a>
+</p>
+
+<p>
+  <a href="https://salvo8519.github.io/cronforge/">Documentation</a> &nbsp;·&nbsp;
+  <a href="https://salvo8519.github.io/cronforge/scalar.html">API Reference</a> &nbsp;·&nbsp;
+  <a href="#product-showcase">Product Showcase</a> &nbsp;·&nbsp;
+  <a href="#executive-summary--value-proposition">Value Proposition</a> &nbsp;·&nbsp;
+  <a href="#why-it-matters-architecturally">Architecture</a> &nbsp;·&nbsp;
+  <a href="#quick-start-local-development">Quick Start</a>
 </p>
 
 </div>
@@ -286,7 +286,7 @@ npm run docs:dev    # Preview documentation locally with live reload
 npm run docs:build  # Build static bilingual documentation (EN + IT + Scalar) into docs-site/site/
 ```
 
-> **Note for GitHub Pages setup**: Replace `your-username` in the top links and `docs-site/zensical*.toml` with your GitHub handle and enable **Settings → Pages → Source: GitHub Actions**.
+> **GitHub Pages setup**: Enable **Settings → Pages → Source: GitHub Actions** to publish the bilingual documentation portal automatically on every push to `main`.
 
 ---
 
@@ -299,7 +299,7 @@ npm run docs:build  # Build static bilingual documentation (EN + IT + Scalar) in
 
 ### Run Locally
 ```bash
-git clone https://github.com/<your-username>/cronforge.git
+git clone https://github.com/salvo8519/cronforge.git
 cd cronforge
 cp .env.example .env
 npm install

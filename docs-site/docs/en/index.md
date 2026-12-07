@@ -1,16 +1,35 @@
-# CronForge
+---
+title: CronForge
+hide:
+  - toc
+---
 
-**Centralized enterprise automation platform to schedule, execute, monitor, and govern recurring business processes — securely, on your own infrastructure.**
+<div class="cf-hero" markdown>
 
-<img src="assets/cronforge-banner.jpg" alt="CronForge Enterprise Automation Platform" class="cf-banner" />
+<img src="assets/logo.svg" alt="CronForge" class="cf-hero-logo" />
 
-<div class="cf-cta-row">
-  <a href="api-reference/" class="cf-btn cf-btn-primary">Interactive API Reference (Scalar)</a>
-  <a href="architecture/system-and-backend/" class="cf-btn cf-btn-secondary">Backend Architecture</a>
-  <a href="architecture/async-events-and-results/" class="cf-btn cf-btn-secondary">Async Results &amp; Event Bus</a>
-  <a href="security/enterprise-security/" class="cf-btn cf-btn-secondary">Enterprise Security</a>
-  <a href="it/" class="cf-btn cf-btn-secondary">Versione Italiana (IT)</a>
+<h1 class="cf-hero-title">CronForge</h1>
+
+<p class="cf-hero-subtitle">Enterprise automation &amp; job orchestration.</p>
+
+<p class="cf-hero-lead">From recurring ERP scripts to hybrid cloud and on-prem workflows — on your own infrastructure.</p>
+
+<p class="cf-hero-desc">CronForge brings every recurring business and IT automation into one self-hosted control plane. Holiday-aware schedules, visual workflows, real-time logs, an AES-256-GCM secrets vault, granular RBAC, and a tamper-evident audit trail — built to start on one host and scale to a high-availability cluster.</p>
+
+<div class="cf-hero-actions">
+  <a href="operations/deployment-and-scaling/" class="cf-btn cf-btn-primary">Get started</a>
+  <a href="api-reference/" class="cf-btn cf-btn-secondary">API Reference</a>
 </div>
+
+<div class="cf-hero-cmd" markdown>
+```bash
+git clone https://github.com/salvo8519/cronforge.git && cd cronforge && npm install && npm run dev
+```
+</div>
+
+</div>
+
+---
 
 ## Executive Summary & Value Proposition
 

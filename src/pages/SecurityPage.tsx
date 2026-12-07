@@ -17,14 +17,12 @@ import type {
   BackupItem,
   ContainerNetworkMode,
   ContainerRuntimeStatus,
-  DistributionConfig,
   EnrollmentTokenItem,
   IsolationMode,
   RemoteAgentItem,
   SandboxPolicy,
   SecuritySectionId,
 } from '../types';
-import { DistributionPanel } from '../components/DistributionPanel';
 import {
   ClusterAndEndpointsPanel,
   FleetReleasesPanel,
@@ -62,7 +60,6 @@ interface SecurityOverview {
   kmsKeys: Array<{ version: number; status: string; createdAt: string; rotatedAt: string | null }>;
   backups: BackupItem[];
   kmsMode: string;
-  distribution: DistributionConfig;
 }
 
 export function SecurityPage({
@@ -611,17 +608,6 @@ export function SecurityPage({
           lang={lang}
           requiredPermission="security:read"
           onRetry={() => void loadOverview()}
-        />
-      )}
-
-      {/* SECTION: RELEASE / DISTRIBUTION */}
-      {overview && section === 'distribution' && (
-        <DistributionPanel
-          config={overview.distribution}
-          canWrite={canWrite}
-          lang={lang}
-          serverOrigin={serverOrigin}
-          onConfigSaved={(next) => setOverview({ ...overview, distribution: next })}
         />
       )}
 

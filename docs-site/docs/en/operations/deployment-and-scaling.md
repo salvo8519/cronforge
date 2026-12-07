@@ -5,7 +5,7 @@ CronForge supports a smooth operational progression: start in 60 seconds on a si
 ## 1. Local Development (Zero-Config SQLite WAL)
 
 ```bash
-git clone https://github.com/<your-username>/cronforge.git
+git clone https://github.com/salvo8519/cronforge.git
 cd cronforge
 cp .env.example .env
 npm install

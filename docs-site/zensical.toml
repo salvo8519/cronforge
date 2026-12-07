@@ -1,12 +1,12 @@
 [project]
-site_name = "CronForge Documentation"
+site_name = "CronForge"
 site_description = "Centralized enterprise automation platform to schedule, execute, monitor, and govern recurring business processes — securely, on your own infrastructure."
-site_url = "https://your-username.github.io/cronforge/"
-repo_url = "https://github.com/your-username/cronforge"
-repo_name = "CronForge"
+site_url = "https://salvo8519.github.io/cronforge/"
+repo_url = "https://github.com/salvo8519/cronforge"
+repo_name = "salvo8519/cronforge"
 docs_dir = "docs/en"
 site_dir = "site"
-copyright = "Copyright &copy; CronForge Contributors · Apache License 2.0 · Documentation powered by <a href=\"https://zensical.org/\" target=\"_blank\" rel=\"noopener\">Zensical</a>"
+copyright = "Copyright &copy; CronForge Contributors · Apache License 2.0 · Powered by <a href=\"https://zensical.org/\" target=\"_blank\" rel=\"noopener\">Zensical</a>"
 
 extra_css = [
   "stylesheets/extra.css"

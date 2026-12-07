@@ -34,19 +34,10 @@ export type ExecutionMode = 'local-sandbox' | 'docker-ephemeral' | 'remote-agent
 export type AgentTransportStrategy = 'auto' | 'nats' | 'https-sse';
 export type AgentTransportMode = 'nats' | 'https-sse';
 
-export interface DistributionConfig {
-  githubRepo: string;
-  releaseTag: string;
-  dockerImage: string;
-  defaultControlPlanePort: number;
-  defaultInstallMode: 'full' | 'agent' | 'control-plane';
-}
-
 export type SecuritySectionId =
   | 'sandbox'
   | 'workers'
   | 'cluster'
-  | 'distribution'
   | 'oidc'
   | 'kms'
   | 'backups';
@@ -66,7 +57,6 @@ export type NavPageId =
   | 'security-sandbox'
   | 'security-agents'
   | 'security-cluster'
-  | 'security-releases'
   | 'security-sso'
   | 'security-kms'
   | 'security-backups';
