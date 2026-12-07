@@ -88,7 +88,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run rust-runner tests (Unix PGID / Windows Job Objects)
-        run: cargo test --verbose
+        run: cargo test --locked --verbose
 
       - name: Build native release executable
-        run: cargo build --release
+        run: cargo build --locked --release
