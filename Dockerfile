@@ -4,7 +4,7 @@
 # and compiled native Rust execution runner.
 # ============================================================================
 
-FROM rust:1.85-bookworm AS rust-builder
+FROM rust:1.99-bookworm AS rust-builder
 WORKDIR /build/rust-runner
 COPY rust-runner/Cargo.toml rust-runner/Cargo.lock ./
 COPY rust-runner/src ./src
