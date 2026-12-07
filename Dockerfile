@@ -10,7 +10,7 @@ COPY rust-runner/Cargo.toml rust-runner/Cargo.lock ./
 COPY rust-runner/src ./src
 RUN cargo build --locked --release
 
-FROM node:22-bookworm-slim AS app-builder
+FROM node:26-bookworm-slim AS app-builder
 WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -23,7 +23,7 @@ RUN node scripts/package-release.mjs \
   --rust-bin /build/rust-runner/target/release/rust-runner \
   --install-prod-deps
 
-FROM node:22-bookworm-slim AS runtime
+FROM node:26-bookworm-slim AS runtime
 WORKDIR /app
 
 RUN apt-get update \
