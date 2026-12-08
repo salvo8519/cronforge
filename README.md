@@ -17,7 +17,7 @@
   <a href="https://github.com/salvo8519/cronforge/actions/workflows/ci.yml"><img src="https://github.com/salvo8519/cronforge/actions/workflows/ci.yml/badge.svg" alt="CronForge CI" /></a>
   <a href="https://salvo8519.github.io/cronforge/"><img src="https://img.shields.io/badge/docs-EN%20%C2%B7%20IT-1D4ED8?style=flat" alt="Docs EN · IT" /></a>
   <a href="https://salvo8519.github.io/cronforge/scalar.html"><img src="https://img.shields.io/badge/API-OpenAPI_3.1_%C2%B7_Scalar-2563EB?style=flat" alt="OpenAPI 3.1 Scalar" /></a>
-  <a href="#verified-benchmarks--automated-test-suite"><img src="https://img.shields.io/badge/tests-43_passing-2EA043?style=flat" alt="Tests 43 passing" /></a>
+  <a href="#verified-benchmarks--automated-test-suite"><img src="https://img.shields.io/badge/tests-51_passing-2EA043?style=flat" alt="Tests 51 passing" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-D97706?style=flat" alt="License Apache-2.0" /></a>
 </p>
 
@@ -161,12 +161,12 @@ Beyond its clean ERP-style interface, CronForge is engineered as a **production-
 | Dimension | Implementation Details |
 |---|---|
 | **Frontend Control Plane** | React 19, TypeScript (strict), Tailwind CSS 4, collapsible 3-pillar ERP sidebar (**Operations**, **Governance**, **Security**), bilingual UI (`EN`/`IT`), live SSE log drawer, visual DAG canvas, `⌘K` Command Palette. |
-| **Backend & API** | Node.js 26 LTS, Express 4, modular domain routers (`server/routes/*`), Zod runtime validation, versioned v1 JSON envelope, programmatic bilingual **OpenAPI 3.1** + interactive **Scalar** explorer (`/api/docs`). |
+| **Backend & API** | Node.js 26 LTS, Express 5, modular domain routers (`server/routes/*`), Zod runtime validation, versioned v1 JSON envelope, programmatic bilingual **OpenAPI 3.1** + interactive **Scalar** explorer (`/api/docs`). |
 | **Persistence & Migrations** | Dual-dialect SQL layer (**SQLite WAL** default + **PostgreSQL 16 HA** adapter) with SHA-256 checksummed versioned migrations and HA leader election. |
 | **Execution & Connectors** | Multi-runtime executor (`Bash`, `Python`, `Node.js`, `PowerShell`, `HTTP`, ephemeral `Docker/Podman`, native `SFTP`, `SMTP`, `ZIP/TAR.GZ`), optional **Rust PGID / Job Object Runner**, outbound Remote Agents (`NATS JetStream` / `HTTPS-SSE`). |
 | **Async Integration & Storage** | `cronforge.result.v1` Pull + ACK state machine, **Deuxfleurs Garage S3** (`SigV4`) log offload & Claim-Check artifacts, Transactional Outbox, State-Transition Rules, pluggable NATS / Kafka REST EventSinks. |
 | **Security & Governance** | `AES-256-GCM` + `HKDF-SHA256` KMS, `scrypt` + `HttpOnly` sessions + double-layer CSRF, OIDC PKCE/JWKS SSO, TOTP MFA, scoped Bearer API keys, customizable RBAC Matrix, `SHA-256` + Merkle Audit Log, encrypted backups. |
-| **Observability & Quality** | Prometheus `/metrics` (Bearer-protected), OpenTelemetry W3C `traceparent` OTLP tracing, **43/43 automated tests** (unit, integration, schedule/holiday policies, SFTP/SMTP sandbox connectors, chaos, load, and security PoC regressions), **3,000+ jobs/min** verified throughput. |
+| **Observability & Quality** | Prometheus `/metrics` (Bearer-protected), OpenTelemetry W3C `traceparent` OTLP tracing, **51/51 automated tests** (unit, integration, schedule/holiday policies, SFTP/SMTP sandbox connectors, chaos, load, and security PoC regressions), **3,000+ jobs/min** verified throughput. |
 
 ---
 
@@ -263,7 +263,7 @@ flowchart LR
 
 ### Verified Benchmarks & Automated Test Suite
 
-The test suite (`npm test`) executes **43 automated unit, integration, schedule-policy, native-connector sandbox, async-outbox, chaos, load, and security PoC regression tests**:
+The test suite (`npm test`) executes **51 automated unit, integration, schedule-policy, native-connector sandbox, async-outbox, chaos, load, and security PoC regression tests**:
 - **Sustained Dispatch Throughput**: Exceeds **3,000+ jobs/min** with sub-100ms P50 dispatch latency and zero dropped log lines in `RunLogBatcher`.
 - **Schedule Governance & Native Connectors**: Verifies dynamic holiday calendars (including Easter Monday / Pasquetta), blackout windows, `SKIP`/`RUN_ONCE`/`CATCH_UP` misfire handling, and end-to-end live `SFTP`, `SMTP`, and `ZIP/TAR.GZ` connector runs.
 - **Chaos & HA Recovery**: Validates leader election failover, crashed Remote Agent lease watchdog recovery, and concurrent `FORBID_OVERLAP` lock contention.
@@ -373,7 +373,7 @@ docker compose -f docker-compose.highscale.yml up -d --build
 ├── agent/                       # Standalone Remote Agent daemon for on-prem/LAN fleets
 ├── rust-runner/                 # Native Rust process-group runner (Unix PGID / Win Job Objects)
 ├── installer/                   # Windows (.exe), macOS (.pkg), Linux (.deb/.tar.gz) packagers
-├── tests/                       # 43 automated unit, connector, schedule, chaos, load & security PoC tests
+├── tests/                       # 51 automated unit, connector, schedule, chaos, load & security PoC tests
 └── .github/workflows/           # CI, Multi-OS Releases & Automated Documentation GitHub Pages
 ```
 
@@ -381,7 +381,7 @@ docker compose -f docker-compose.highscale.yml up -d --build
 
 ```bash
 npm run lint        # Strict TypeScript type-checking (tsc --noEmit)
-npm test            # Run all 43 unit, integration, connector, chaos, load & security PoC tests
+npm test            # Run all 51 unit, integration, connector, chaos, load & security PoC tests
 npm run build       # Production frontend bundle (Vite)
 npm run docs:sync   # Sync bilingual OpenAPI 3.1 + auto-generated reference docs from source
 npm run docs:build  # Build bilingual static documentation portal (EN + IT + Scalar)

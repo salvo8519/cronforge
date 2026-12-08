@@ -4,7 +4,8 @@
 ; ============================================================================
 
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  ; Local builds only: release.yml always passes /DAppVersion from the tag.
+  #define AppVersion "0.0.0-dev"
 #endif
 #ifndef StageDir
   #define StageDir "..\..\release\cronforge-win32-x64"
@@ -13,7 +14,7 @@
   #define OutputDir "..\..\release\installers"
 #endif
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "CronForge-Setup-v1.2.0-x64"
+  #define OutputBaseFilename "CronForge-Setup-v" + AppVersion + "-x64"
 #endif
 
 [Setup]

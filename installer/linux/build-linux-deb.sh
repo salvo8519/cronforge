@@ -4,7 +4,7 @@
 # ============================================================================
 set -euo pipefail
 
-VERSION="1.2.0"
+VERSION=""
 ARCH="amd64"
 STAGE_DIR=""
 OUT_DIR=""
@@ -19,8 +19,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "$STAGE_DIR" || -z "$OUT_DIR" ]]; then
-  echo "Usage: $0 --version <1.2.0> --arch <amd64|arm64> --stage <stagedDir> --out-dir <outDir>" >&2
+if [[ -z "$VERSION" || -z "$STAGE_DIR" || -z "$OUT_DIR" ]]; then
+  echo "Usage: $0 --version <x.y.z> --arch <amd64|arm64> --stage <stagedDir> --out-dir <outDir>" >&2
   exit 1
 fi
 

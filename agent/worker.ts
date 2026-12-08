@@ -23,8 +23,9 @@ import { executeNativeConnector, isNativeConnectorRuntime } from '../server/nati
 import { validateAllowedMountPaths, validateContainerImageName } from '../server/security.js';
 import { buildManifestCanonicalPayload, type RemoteDispatchPayload } from '../server/agentTransport.js';
 import type { AgentReleaseManifestRecord } from '../server/types.js';
+import { CRONFORGE_VERSION } from '../server/version.js';
 
-const AGENT_RUNNER_VERSION = process.env.CRONFORGE_AGENT_VERSION || '1.1.0';
+const AGENT_RUNNER_VERSION = process.env.CRONFORGE_AGENT_VERSION || CRONFORGE_VERSION;
 
 interface AgentCliOptions {
   serverUrl: string;

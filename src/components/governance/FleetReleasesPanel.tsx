@@ -21,7 +21,7 @@ export function FleetReleasesPanel({ canWrite, lang }: { canWrite: boolean; lang
   const [fingerprintsText, setFingerprintsText] = useState('');
   const [confirmRotateKey, setConfirmRotateKey] = useState(false);
   const [savingMtls, setSavingMtls] = useState(false);
-  const [version, setVersion] = useState('1.1.0');
+  const [version, setVersion] = useState(__CRONFORGE_VERSION__);
   const [platform, setPlatform] = useState<'windows' | 'macos' | 'linux' | 'all'>('linux');
   const [arch, setArch] = useState<'x64' | 'arm64' | 'all'>('x64');
   const [downloadUrl, setDownloadUrl] = useState('');
@@ -213,7 +213,7 @@ export function FleetReleasesPanel({ canWrite, lang }: { canWrite: boolean; lang
                 required
                 value={version}
                 onChange={(e) => setVersion(e.target.value)}
-                placeholder="1.1.0"
+                placeholder={__CRONFORGE_VERSION__}
                 className="px-2.5 py-1.5 font-mono rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]"
               />
               <select
@@ -240,7 +240,7 @@ export function FleetReleasesPanel({ canWrite, lang }: { canWrite: boolean; lang
                 required
                 value={downloadUrl}
                 onChange={(e) => setDownloadUrl(e.target.value)}
-                placeholder="https://releases.example.com/cronforge-agent-1.1.0.tar.gz"
+                placeholder={`https://releases.example.com/cronforge-agent-${__CRONFORGE_VERSION__}.tar.gz`}
                 className="sm:col-span-3 px-2.5 py-1.5 font-mono rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]"
               />
             </div>

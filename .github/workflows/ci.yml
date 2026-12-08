@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Reused by release.yml: a release is built only after the full CI passes on the tagged commit.
+  workflow_call:
 
 permissions:
   contents: read

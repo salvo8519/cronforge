@@ -743,3 +743,23 @@ test('Seeded sandbox policy uses the single source of default container images',
     platform.close();
   }
 });
+
+test('One product version: package.json drives the server, the rust-runner crate and the distribution defaults', async () => {
+  const fs = await import('node:fs');
+  const { CRONFORGE_RELEASE_TAG, CRONFORGE_VERSION, defaultDistributionConfig } = await import('../server/version.js');
+  const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')) as { version: string };
+  const cargoVersion = /^version = "([^"]+)"/m.exec(fs.readFileSync('rust-runner/Cargo.toml', 'utf8'))?.[1];
+
+  assert.equal(CRONFORGE_VERSION, pkg.version);
+  assert.equal(cargoVersion, pkg.version, 'rust-runner/Cargo.toml must carry the product version (release.yml checks it)');
+  assert.equal(CRONFORGE_RELEASE_TAG, `v${pkg.version}`);
+
+  const platform = createTestPlatform();
+  try {
+    const distribution = platform.store.getSetting<{ releaseTag: string }>('distribution', { releaseTag: '' });
+    assert.equal(distribution.releaseTag, CRONFORGE_RELEASE_TAG);
+    assert.deepEqual(distribution, defaultDistributionConfig());
+  } finally {
+    platform.close();
+  }
+});
