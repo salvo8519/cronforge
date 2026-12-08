@@ -89,9 +89,17 @@ DEV_MAILPIT_USER=x DEV_MAILPIT_PASS=x DEV_SFTPGO_ADMIN_USER=x DEV_SFTPGO_ADMIN_P
 `docker-compose.highscale.yml` is the HA stack (PostgreSQL, NATS JetStream, Garage S3). Their
 headers explain the variables they need.
 
-Release: pushing a `v*` tag runs `release.yml`, which builds the installers for every platform,
-the GHCR Docker image and the GitHub Release. Do not tag or publish releases unless asked.
-`npm run package:release` stages a release locally into `release/`; it is slow and rarely needed.
+Release: pushing a `v*` tag runs `release.yml`: the full CI first, then the installers for every
+platform, the GHCR Docker image and the GitHub Release. Do not tag or publish releases unless asked.
+The product version lives only in `package.json` (read by `server/version.ts` and the UI build);
+`rust-runner/Cargo.toml` carries the same number, and the workflow refuses a tag that differs.
+To try a release locally before tagging:
+
+```bash
+node scripts/package-release.mjs --platform linux --arch x64 --out-dir release/cronforge-linux-x64 \
+  --rust-bin rust-runner/target/release/rust-runner --install-prod-deps
+node scripts/smoke-test-release.mjs --stage release/cronforge-linux-x64
+```
 
 ## Hard rules
 

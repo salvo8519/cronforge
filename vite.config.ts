@@ -3,9 +3,14 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+import packageJson from './package.json' with {type: 'json'};
 
 export default defineConfig(() => {
   return {
+    // Product version for the UI, from package.json (the single source).
+    define: {
+      __CRONFORGE_VERSION__: JSON.stringify(packageJson.version),
+    },
     plugins: [
       react(),
       tailwindcss(),

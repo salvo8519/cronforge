@@ -65,21 +65,26 @@ async function main() {
   let cmd = process.execPath;
   let cmdArgs = [];
   let cwd = process.cwd();
+  const stageEnv = {};
 
   if (args.stage) {
+    // Start the staged release exactly as start-control-plane.sh/.cmd do: same entry file
+    // (written by scripts/package-release.mjs), same working directory, rust-runner when bundled.
     const isWin = process.platform === 'win32';
     const bundledNode = path.join(args.stage, 'runtime', isWin ? 'node.exe' : 'node');
-    const serverBundle = path.join(args.stage, 'app', 'server.mjs');
-    const serverJs = path.join(args.stage, 'app', 'server.js');
-    const entry = fs.existsSync(serverBundle) ? serverBundle : serverJs;
-
+    const entry = path.join(args.stage, 'app', 'control-plane.mjs');
     if (!fs.existsSync(entry)) {
-      throw new Error(`Staged server entry not found in ${args.stage}/app`);
+      throw new Error(`Staged control plane not found: ${entry}`);
+    }
+    const rustBin = path.join(args.stage, 'bin', isWin ? 'rust-runner.exe' : 'rust-runner');
+    if (fs.existsSync(rustBin)) {
+      stageEnv.EXECUTION_BACKEND = 'rust';
+      stageEnv.RUST_RUNNER_BIN = rustBin;
     }
     cmd = fs.existsSync(bundledNode) ? bundledNode : process.execPath;
     cmdArgs = [entry];
-    cwd = path.join(args.stage, 'app');
-    console.log(`[smoke-test] Testing staged release at ${args.stage} using ${cmd}`);
+    cwd = args.stage;
+    console.log(`[smoke-test] Testing staged release at ${args.stage} using ${cmd} (backend=${stageEnv.EXECUTION_BACKEND ?? 'node'})`);
   } else {
     const tsxBin = path.resolve(
       process.cwd(),
@@ -102,6 +107,7 @@ async function main() {
       CRONFORGE_MASTER_KEY: masterKey,
       ALLOW_DEMO_LOGIN: 'true',
       DISABLE_VITE_DEV: 'true',
+      ...stageEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -159,6 +165,55 @@ async function main() {
       throw new Error(`Ed25519 signing key check failed: ${JSON.stringify(keyBody)}`);
     }
     console.log(`[smoke-test] Ed25519 Agent Signing Key OK (keyId=${keyBody.data.publicKeyId})`);
+    if (args.stage) {
+      // The UI is served at the root and on client-side routes (production SPA fallback).
+      for (const uiPath of ['/', '/jobs']) {
+        const uiRes = await fetch(`${baseUrl}${uiPath}`);
+        const html = await uiRes.text();
+        if (!uiRes.ok || !html.includes('<div id="root">')) {
+          throw new Error(`UI not served at ${uiPath} (status=${uiRes.status})`);
+        }
+      }
+      console.log('[smoke-test] UI served at / and on client routes');
+
+      // Agents download from the release tag: it must be the version of this package.
+      const stagedVersion = JSON.parse(fs.readFileSync(path.join(args.stage, 'package.json'), 'utf8')).version;
+      const distRes = await fetch(`${baseUrl}/api/v1/security/distribution`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const distBody = await distRes.json();
+      if (!distRes.ok || distBody?.data?.releaseTag !== `v${stagedVersion}`) {
+        throw new Error(`Distribution tag ${distBody?.data?.releaseTag} does not match package version ${stagedVersion}`);
+      }
+      console.log(`[smoke-test] Distribution release tag v${stagedVersion} OK`);
+    }
+
+    // Run a real job end to end (seeded health check) and wait for its result.
+    const jobId = '11111111-1111-4111-8111-111111111101';
+    const runRes = await fetch(`${baseUrl}/api/v1/jobs/${jobId}/run`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const runBody = await runRes.json();
+    const runId = runBody?.data?.id;
+    if (runRes.status !== 202 || !runId) {
+      throw new Error(`Job trigger failed: ${JSON.stringify(runBody)}`);
+    }
+    let finalRun = null;
+    for (let i = 0; i < 60 && !finalRun; i += 1) {
+      await new Promise((r) => setTimeout(r, 500));
+      const listRes = await fetch(`${baseUrl}/api/v1/runs?jobId=${jobId}&pageSize=20`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const run = (await listRes.json())?.data?.find((r) => r.id === runId);
+      if (run && !['QUEUED', 'RUNNING', 'PENDING'].includes(run.status)) finalRun = run;
+    }
+    if (finalRun?.status !== 'SUCCESS') {
+      throw new Error(`Job run did not succeed: ${JSON.stringify(finalRun)}`);
+    }
+    console.log(`[smoke-test] Job executed end to end (${finalRun.status}, exit=${finalRun.exitCode})`);
+
     console.log('[smoke-test] ALL RELEASE SMOKE CHECKS PASSED');
   } catch (err) {
     console.error('[smoke-test] FAILED:', err instanceof Error ? err.message : err);

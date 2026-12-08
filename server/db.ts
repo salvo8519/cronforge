@@ -21,6 +21,7 @@ import {
 import { MigrationEngine } from './migrations.js';
 import { PostgresPersistenceAdapter } from './pgAdapter.js';
 import { createDualEngineRepository, type DbRepository } from './repository.js';
+import { defaultDistributionConfig } from './version.js';
 import { buildSeedJobs, resolveSeedLocale, SEED_JOB_IDS, SEED_TEXT } from './seedCatalog.js';
 
 export { SEED_JOB_IDS } from './seedCatalog.js';
@@ -374,13 +375,7 @@ export class ControlPlaneDb {
       });
     }
     if (!this.db.prepare('SELECT 1 FROM system_settings WHERE key = ?').get('distribution')) {
-      this.setSetting('distribution', {
-        githubRepo: 'salvo8519/cronforge',
-        releaseTag: 'v1.1.0',
-        dockerImage: 'ghcr.io/salvo8519/cronforge:latest',
-        defaultControlPlanePort: 3000,
-        defaultInstallMode: 'full',
-      });
+      this.setSetting('distribution', defaultDistributionConfig());
     }
 
     // Seed one safe allowlisted export folder for immediate preview/sandbox testing

@@ -17,7 +17,7 @@
   <a href="https://github.com/salvo8519/cronforge/actions/workflows/ci.yml"><img src="https://github.com/salvo8519/cronforge/actions/workflows/ci.yml/badge.svg" alt="CronForge CI" /></a>
   <a href="https://salvo8519.github.io/cronforge/it/"><img src="https://img.shields.io/badge/docs-EN%20%C2%B7%20IT-1D4ED8?style=flat" alt="Documentazione EN · IT" /></a>
   <a href="https://salvo8519.github.io/cronforge/scalar.html"><img src="https://img.shields.io/badge/API-OpenAPI_3.1_%C2%B7_Scalar-2563EB?style=flat" alt="OpenAPI 3.1 Scalar" /></a>
-  <a href="#benchmark-verificati-e-suite-di-test-automatizzati"><img src="https://img.shields.io/badge/test-43_superati-2EA043?style=flat" alt="Test 43 superati" /></a>
+  <a href="#benchmark-verificati-e-suite-di-test-automatizzati"><img src="https://img.shields.io/badge/test-51_superati-2EA043?style=flat" alt="Test 51 superati" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/licenza-Apache--2.0-D97706?style=flat" alt="Licenza Apache-2.0" /></a>
 </p>
 
@@ -161,12 +161,12 @@ Oltre alla chiarezza della sua interfaccia in stile ERP, CronForge è progettato
 | Dimensione | Dettagli Implementativi |
 |---|---|
 | **Control Plane Frontend** | React 19, TypeScript (strict), Tailwind CSS 4, sidebar ERP collassabile a 3 pilastri (**Operazioni**, **Governance**, **Sicurezza**), UI bilingue (`EN`/`IT`), drawer log live SSE, canvas visuale DAG, Command Palette `⌘K`. |
-| **Backend e API** | Node.js 26 LTS, Express 4, router modulari per dominio (`server/routes/*`), validazione runtime Zod, envelope JSON versionato v1, specifica bilingue **OpenAPI 3.1** + explorer interattivo **Scalar** (`/api/docs`). |
+| **Backend e API** | Node.js 26 LTS, Express 5, router modulari per dominio (`server/routes/*`), validazione runtime Zod, envelope JSON versionato v1, specifica bilingue **OpenAPI 3.1** + explorer interattivo **Scalar** (`/api/docs`). |
 | **Persistenza e Migrazioni** | Layer SQL dual-dialect (**SQLite WAL** di default + adapter **PostgreSQL 16 HA**) con migrazioni versionate con checksum SHA-256 e leader election HA. |
 | **Esecuzione e Connettori** | Executor multi-runtime (`Bash`, `Python`, `Node.js`, `PowerShell`, `HTTP`, container effimeri `Docker/Podman`, connettori nativi `SFTP`, `SMTP`, `ZIP/TAR.GZ`), **Rust PGID / Job Object Runner** opzionale, Remote Agent outbound (`NATS JetStream` / `HTTPS-SSE`). |
 | **Integrazione Asincrona e Storage** | Macchina a stati Pull + ACK `cronforge.result.v1`, offload log e artefatti Claim-Check su **Deuxfleurs Garage S3** (`SigV4`), Transactional Outbox, Regole di Transizione di Stato, EventSink pluggable NATS / Kafka REST. |
 | **Sicurezza e Governance** | KMS `AES-256-GCM` + `HKDF-SHA256`, `scrypt` + sessioni `HttpOnly` + CSRF a doppio livello, SSO OIDC PKCE/JWKS, MFA TOTP, API key Bearer con scope, Matrice RBAC personalizzabile, Audit Log `SHA-256` + Merkle, backup cifrati. |
-| **Osservabilità e Qualità** | Metriche Prometheus `/metrics` (protette da Bearer token), tracing OpenTelemetry W3C `traceparent` OTLP, **43/43 test automatizzati** (unit, integrazione, policy festività, sandbox connettori SFTP/SMTP, chaos, load e regressioni security PoC), throughput verificato **3.000+ job/min**. |
+| **Osservabilità e Qualità** | Metriche Prometheus `/metrics` (protette da Bearer token), tracing OpenTelemetry W3C `traceparent` OTLP, **51/51 test automatizzati** (unit, integrazione, policy festività, sandbox connettori SFTP/SMTP, chaos, load e regressioni security PoC), throughput verificato **3.000+ job/min**. |
 
 ---
 
@@ -263,7 +263,7 @@ flowchart LR
 
 ### Benchmark Verificati e Suite di Test Automatizzati
 
-La suite di test (`npm test`) esegue **43 test automatizzati** tra unit, integrazione, policy di schedulazione, sandbox connettori nativi, async-outbox, chaos, load e regressioni di sicurezza:
+La suite di test (`npm test`) esegue **51 test automatizzati** tra unit, integrazione, policy di schedulazione, sandbox connettori nativi, async-outbox, chaos, load e regressioni di sicurezza:
 - **Throughput Sostenuto di Dispatch**: supera **3.000+ job/min** con latenza P50 inferiore a 100 ms e zero righe di log perse in `RunLogBatcher`.
 - **Governance Schedule e Connettori Nativi**: verifica calendari festivi dinamici (inclusa Pasquetta), finestre di blackout, policy misfire `SKIP`/`RUN_ONCE`/`CATCH_UP` ed esecuzioni reali end-to-end sui connettori `SFTP`, `SMTP` e `ZIP/TAR.GZ`.
 - **Chaos e Ripristino HA**: valida failover della leader election, watchdog dei lease per Remote Agent caduti e contesa sui lock concorrenti `FORBID_OVERLAP`.
@@ -373,7 +373,7 @@ docker compose -f docker-compose.highscale.yml up -d --build
 ├── agent/                       # Demone Remote Agent standalone per flotte on-prem/LAN
 ├── rust-runner/                 # Runner nativo Rust per gruppi di processi (Unix PGID / Win Job Objects)
 ├── installer/                   # Pacchetti di installazione Windows (.exe), macOS (.pkg), Linux (.deb/.tar.gz)
-├── tests/                       # 43 test automatizzati unit, connettori, schedule, chaos, load e security PoC
+├── tests/                       # 51 test automatizzati unit, connettori, schedule, chaos, load e security PoC
 └── .github/workflows/           # CI, Release Multi-OS e Deploy Automatico Documentazione su GitHub Pages
 ```
 
@@ -381,7 +381,7 @@ docker compose -f docker-compose.highscale.yml up -d --build
 
 ```bash
 npm run lint        # Verifica rigorosa dei tipi TypeScript (tsc --noEmit)
-npm test            # Esegue tutti i 43 test unit, integrazione, connettori, chaos, load e security PoC
+npm test            # Esegue tutti i 51 test unit, integrazione, connettori, chaos, load e security PoC
 npm run build       # Bundle di produzione frontend (Vite)
 npm run docs:sync   # Sincronizza OpenAPI 3.1 bilingue e documentazione auto-generata dal sorgente
 npm run docs:build  # Compila il portale statico bilingue (EN + IT + Scalar)

@@ -144,15 +144,15 @@ CronForge is designed from the ground up as a **production-grade distributed pla
     <div class="cf-kpi-label">Envelope Vault + HKDF-SHA256 KMS rotation</div>
   </div>
   <div class="cf-kpi-card">
-    <div class="cf-kpi-value">43 / 43 Tests</div>
+    <div class="cf-kpi-value">51 / 51 Tests</div>
     <div class="cf-kpi-label">Unit, connectors, chaos, load &amp; security PoCs</div>
   </div>
 </div>
 
-- **Stack**: TypeScript (strict), React 19 + Tailwind CSS 4 (ERP-style bilingual UI), Node.js 26 LTS + Express 4, optional Rust PGID / Job Object Runner.
+- **Stack**: TypeScript (strict), React 19 + Tailwind CSS 4 (ERP-style bilingual UI), Node.js 26 LTS + Express 5, optional Rust PGID / Job Object Runner.
 - **Storage & Scale**: SQLite WAL (default) / PostgreSQL 16 HA, NATS JetStream, Deuxfleurs Garage S3 (`SigV4`), Kafka/Redpanda REST adapter.
 - **APIs & Observability**: Bilingual **OpenAPI 3.1** + interactive **Scalar** explorer (`/api/docs`), Prometheus `/metrics`, OpenTelemetry W3C OTLP tracing.
-- **Quality & Verification**: 43/43 automated tests covering schedule holiday/misfire rules, live SFTP/SMTP/Archive connector sandboxes, HA failover chaos tests, high-throughput benchmarks, and security PoC regressions.
+- **Quality & Verification**: 51/51 automated tests covering schedule holiday/misfire rules, live SFTP/SMTP/Archive connector sandboxes, HA failover chaos tests, high-throughput benchmarks, and security PoC regressions.
 
 ## Documentation Map
 

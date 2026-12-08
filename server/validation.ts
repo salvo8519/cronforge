@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ALL_PERMISSIONS, DEFAULT_SANDBOX_IMAGES } from './types.js';
+import { CRONFORGE_RELEASE_TAG } from './version.js';
 
 export const JOB_RUNTIMES = [
   'bash',
@@ -287,7 +288,7 @@ export const distributionConfigSchema = z.object({
     .trim()
     .regex(/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/, 'GitHub repository must match owner/repo format')
     .default('salvo8519/cronforge'),
-  releaseTag: z.string().trim().min(1).max(64).default('v1.1.0'),
+  releaseTag: z.string().trim().min(1).max(64).default(CRONFORGE_RELEASE_TAG),
   dockerImage: z.string().trim().min(1).max(256).optional(),
   defaultControlPlanePort: z.coerce.number().int().min(1024).max(65535).default(3000),
   defaultInstallMode: z.enum(['full', 'agent', 'control-plane']).default('full'),

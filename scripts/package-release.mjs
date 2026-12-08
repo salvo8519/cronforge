@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { builtinModules } from 'node:module';
 import { build as esbuild } from 'esbuild';
 
 const root = process.cwd();
@@ -25,7 +26,7 @@ function parseArgs(argv) {
   const opts = {
     platform: process.platform,
     arch: process.arch,
-    version: '1.2.0',
+    version: JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version,
     nodeBin: '',
     rustBin: '',
     outDir: '',
@@ -75,27 +76,25 @@ fs.mkdirSync(path.join(outDir, 'assets'), { recursive: true });
 
 // 2. Compile TypeScript Control Plane & Agent into standalone ESM JS bundles
 console.log('[CronForge Packager] Compiling standalone Node 26 bundles (Control Plane + Remote Agent)...');
-await esbuild({
-  entryPoints: [path.join(root, 'server.ts')],
-  outfile: path.join(outDir, 'app', 'control-plane.mjs'),
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  target: 'node26',
-  packages: 'external',
-  sourcemap: false,
-});
-
-await esbuild({
-  entryPoints: [path.join(root, 'agent', 'worker.ts')],
-  outfile: path.join(outDir, 'app', 'agent-worker.mjs'),
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  target: 'node26',
-  packages: 'external',
-  sourcemap: false,
-});
+const bundleResults = [];
+for (const [entry, outName] of [
+  ['server.ts', 'control-plane.mjs'],
+  [path.join('agent', 'worker.ts'), 'agent-worker.mjs'],
+]) {
+  bundleResults.push(
+    await esbuild({
+      entryPoints: [path.join(root, entry)],
+      outfile: path.join(outDir, 'app', outName),
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      target: 'node26',
+      packages: 'external',
+      sourcemap: false,
+      metafile: true,
+    })
+  );
+}
 
 // 3. Copy built UI & example configuration
 for (const rel of ['dist', '.env.example']) {
@@ -105,22 +104,44 @@ for (const rel of ['dist', '.env.example']) {
   }
 }
 
-// 4. Write minimal production package.json (excludes React, Vite, TypeScript, tsx)
+// 4. Write minimal production package.json (excludes React, Vite, TypeScript, tsx).
+// The runtime dependencies are exactly the packages the two bundles import (from the esbuild
+// metafile), pinned to the versions in package-lock.json that CI tested. A hand-written list
+// drifted from the code and shipped a release that could not start.
 const rootPkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const runtimeDepNames = [
-  'archiver',
-  'dotenv',
-  'express',
-  'nats',
-  'nodemailer',
-  'ssh2-sftp-client',
-];
-const runtimeDeps = {};
-for (const name of runtimeDepNames) {
-  if (rootPkg.dependencies?.[name]) {
-    runtimeDeps[name] = rootPkg.dependencies[name];
+const rootLock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+const packageNameOf = (specifier) => {
+  const parts = specifier.split('/');
+  return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+};
+// Imported only by the development branch of server.ts (Vite dev middleware); never loaded when
+// NODE_ENV=production, so it stays out of the release. Listed by name on purpose: any other
+// dynamic import is kept, so a production package can never go missing silently.
+const DEV_ONLY_PACKAGES = new Set(['vite']);
+const importedPackages = new Set();
+for (const result of bundleResults) {
+  for (const output of Object.values(result.metafile.outputs)) {
+    for (const imp of output.imports) {
+      if (imp.external && !imp.path.startsWith('node:') && !builtinModules.includes(imp.path)) {
+        const name = packageNameOf(imp.path);
+        if (imp.kind === 'dynamic-import' && DEV_ONLY_PACKAGES.has(name)) continue;
+        importedPackages.add(name);
+      }
+    }
   }
 }
+const runtimeDeps = {};
+for (const name of [...importedPackages].sort()) {
+  if (!rootPkg.dependencies?.[name]) {
+    throw new Error(`Bundled code imports "${name}", which is not a runtime dependency in package.json`);
+  }
+  const locked = rootLock.packages?.[`node_modules/${name}`]?.version;
+  if (!locked) {
+    throw new Error(`"${name}" is missing from package-lock.json; run npm install first`);
+  }
+  runtimeDeps[name] = locked;
+}
+console.log(`[CronForge Packager] Runtime dependencies (${Object.keys(runtimeDeps).length}): ${Object.keys(runtimeDeps).join(', ')}`);
 fs.writeFileSync(
   path.join(outDir, 'package.json'),
   JSON.stringify(

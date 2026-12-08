@@ -8,6 +8,7 @@ import type { KmsService } from '../kms.js';
 import { validateAllowedMountPaths, validateContainerImageName } from '../security.js';
 import type { TelemetryService } from '../telemetry.js';
 import { DEFAULT_SANDBOX_IMAGES, type AgentTransportStrategy } from '../types.js';
+import { CRONFORGE_RELEASE_TAG, defaultDistributionConfig } from '../version.js';
 import {
   allowedMountCreateSchema,
   allowedMountPatchSchema,
@@ -59,13 +60,7 @@ export function registerSecurityAdminRoutes(
       kmsKeys: kms.listKeys(),
       backups: backups.listBackups(),
       kmsMode: store.kmsConfig.isEphemeralDevKey ? 'ephemeral-dev' : 'env-master-key',
-      distribution: store.getSetting('distribution', {
-        githubRepo: 'salvo8519/cronforge',
-        releaseTag: 'v1.1.0',
-        dockerImage: 'ghcr.io/salvo8519/cronforge:latest',
-        defaultControlPlanePort: 3000,
-        defaultInstallMode: 'full',
-      }),
+      distribution: store.getSetting('distribution', defaultDistributionConfig()),
     });
   });
 
@@ -73,13 +68,7 @@ export function registerSecurityAdminRoutes(
     h.sendOk(
       req,
       res,
-      store.getSetting('distribution', {
-        githubRepo: 'salvo8519/cronforge',
-        releaseTag: 'v1.1.0',
-        dockerImage: 'ghcr.io/salvo8519/cronforge:latest',
-        defaultControlPlanePort: 3000,
-        defaultInstallMode: 'full',
-      })
+      store.getSetting('distribution', defaultDistributionConfig())
     );
   });
 
@@ -90,7 +79,7 @@ export function registerSecurityAdminRoutes(
       return;
     }
     const rawRepo = parsed.data.githubRepo;
-    const releaseTag = parsed.data.releaseTag.replace(/[^a-zA-Z0-9._-]/g, '') || 'v1.1.0';
+    const releaseTag = parsed.data.releaseTag.replace(/[^a-zA-Z0-9._-]/g, '') || CRONFORGE_RELEASE_TAG;
     const dockerImage = parsed.data.dockerImage ?? `ghcr.io/${rawRepo.toLowerCase()}:latest`;
     const cfg = {
       githubRepo: rawRepo,
