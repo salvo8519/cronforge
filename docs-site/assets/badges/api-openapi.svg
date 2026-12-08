@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="153" height="20" role="img" aria-label="API: OpenAPI 3.1 · Scalar">
+  <title>API: OpenAPI 3.1 · Scalar</title>
+  <linearGradient id="s" x2="0" y2="100%">
+    <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>
+    <stop offset="1" stop-opacity=".1"/>
+  </linearGradient>
+  <clipPath id="r">
+    <rect width="153" height="20" rx="3" fill="#fff"/>
+  </clipPath>
+  <g clip-path="url(#r)">
+    <rect width="31" height="20" fill="#555"/>
+    <rect x="31" width="122" height="20" fill="#2563EB"/>
+    <rect width="153" height="20" fill="url(#s)"/>
+  </g>
+  
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="11">
+    <text aria-hidden="true" x="15.5" y="15" fill="#010101" fill-opacity=".3">API</text>
+    <text x="15.5" y="14" fill="#fff">API</text>
+    <text aria-hidden="true" x="92.0" y="15" fill="#010101" fill-opacity=".3">OpenAPI 3.1 · Scalar</text>
+    <text x="92.0" y="14" fill="#fff">OpenAPI 3.1 · Scalar</text>
+  </g>
+</svg>

@@ -15,35 +15,31 @@
 
 <p>
   <a href="https://github.com/salvo8519/cronforge/actions/workflows/ci.yml"><img src="https://github.com/salvo8519/cronforge/actions/workflows/ci.yml/badge.svg" alt="CronForge CI" /></a>
-  <a href="https://salvo8519.github.io/cronforge/"><img src="https://img.shields.io/badge/docs-EN%20%C2%B7%20IT-1D4ED8?style=flat" alt="Docs EN · IT" /></a>
-  <a href="https://salvo8519.github.io/cronforge/scalar.html"><img src="https://img.shields.io/badge/API-OpenAPI_3.1_%C2%B7_Scalar-2563EB?style=flat" alt="OpenAPI 3.1 Scalar" /></a>
-  <a href="#verified-benchmarks--automated-test-suite"><img src="https://img.shields.io/badge/tests-51_passing-2EA043?style=flat" alt="Tests 51 passing" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-D97706?style=flat" alt="License Apache-2.0" /></a>
+  <a href="https://salvo8519.github.io/cronforge/"><img src="./docs-site/assets/badges/docs-en-it.svg" alt="Docs EN · IT" /></a>
+  <a href="https://salvo8519.github.io/cronforge/scalar.html"><img src="./docs-site/assets/badges/api-openapi.svg" alt="OpenAPI 3.1 Scalar" /></a>
+  <a href="./LICENSE"><img src="./docs-site/assets/badges/license-apache.svg" alt="License Apache-2.0" /></a>
 </p>
 
 <p>
-  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-Strict-1E3A5F?style=flat&logo=typescript&logoColor=white" alt="TypeScript Strict" /></a>
-  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-26_LTS-1E3A5F?style=flat&logo=nodedotjs&logoColor=white" alt="Node.js 26 LTS" /></a>
-  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19-1E3A5F?style=flat&logo=react&logoColor=61DAFB" alt="React 19" /></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/runner-Rust_PGID-1E3A5F?style=flat&logo=rust&logoColor=white" alt="Rust PGID Runner" /></a>
-  <a href="https://www.postgresql.org/"><img src="https://img.shields.io/badge/storage-SQLite_%7C_PostgreSQL_HA-1E3A5F?style=flat" alt="SQLite and PostgreSQL HA" /></a>
-  <a href="#async-result-delivery-claim-check-artifacts--pluggable-event-bus"><img src="https://img.shields.io/badge/event_bus-NATS_%7C_Kafka_ready-0D9488?style=flat" alt="NATS and Kafka Ready" /></a>
+  <a href="https://www.typescriptlang.org/"><img src="./docs-site/assets/badges/typescript.svg" alt="TypeScript Strict" /></a>
+  <a href="https://nodejs.org/"><img src="./docs-site/assets/badges/nodejs.svg" alt="Node.js 26 LTS" /></a>
+  <a href="https://react.dev/"><img src="./docs-site/assets/badges/react.svg" alt="React 19" /></a>
+  <a href="https://www.rust-lang.org/"><img src="./docs-site/assets/badges/rust-runner.svg" alt="Rust PGID Runner" /></a>
+  <a href="https://www.postgresql.org/"><img src="./docs-site/assets/badges/storage.svg" alt="SQLite and PostgreSQL HA" /></a>
+  <a href="#async-result-delivery-claim-check-artifacts--pluggable-event-bus"><img src="./docs-site/assets/badges/event-bus.svg" alt="NATS and Kafka Ready" /></a>
 </p>
 
 <p>
-  <a href="https://salvo8519.github.io/cronforge/">Documentation</a> &nbsp;·&nbsp;
-  <a href="https://salvo8519.github.io/cronforge/scalar.html">API Reference</a> &nbsp;·&nbsp;
-  <a href="#product-showcase">Product Showcase</a> &nbsp;·&nbsp;
-  <a href="#executive-summary--value-proposition">Value Proposition</a> &nbsp;·&nbsp;
-  <a href="#why-it-matters-architecturally">Architecture</a> &nbsp;·&nbsp;
-  <a href="#quick-start-local-development">Quick Start</a>
+  <a href="https://salvo8519.github.io/cronforge/">Documentation</a> ·
+  <a href="https://salvo8519.github.io/cronforge/scalar.html">API&nbsp;Reference</a> ·
+  <a href="#product-showcase">Product&nbsp;Showcase</a> ·
+  <a href="#technical--backend-architecture">Architecture</a> ·
+  <a href="#quick-start-local-development">Quick&nbsp;Start</a>
 </p>
 
 </div>
 
 ---
-
-## Executive Summary & Value Proposition
 
 Every organization depends on dozens of recurring operational processes: exporting daily accounting files from an ERP, exchanging orders and invoices over SFTP with banks or suppliers, emailing scheduled management reports, archiving documents, synchronizing databases, or running overnight system checks. In most companies, these processes end up scattered across undocumented server scripts, manual tasks, and fragmented cloud tools — meaning silent failures go unnoticed until a customer or manager calls, credentials get copied into plain text, and compliance audits turn into guesswork.
 

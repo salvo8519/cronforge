@@ -31,8 +31,6 @@ git clone https://github.com/salvo8519/cronforge.git && cd cronforge && npm inst
 
 ---
 
-## Executive Summary & Value Proposition
-
 Every company relies on recurring operational processes: exporting daily data from an ERP, exchanging orders and invoices via SFTP with banks or suppliers, emailing scheduled management reports, archiving documents, synchronizing databases, or running overnight system checks. When these tasks live scattered across undocumented servers, manual scripts, or disconnected cloud tools, silent failures go unnoticed until a customer or manager notices, credentials end up copied in plain text, and compliance audits become painful.
 
 **CronForge** brings all recurring business and IT automations into **a single, self-hosted control plane** organized like an enterprise ERP (**Operations**, **Governance**, and **Security**). Teams can deploy ready-to-use business automation templates covering ~80% of common corporate workflows, schedule around real holiday calendars and blackout windows, monitor runs live, recover failures in one click, protect credentials in an encrypted Vault, and prove compliance through a tamper-evident Audit Log — with complete data sovereignty and zero per-execution SaaS fees.

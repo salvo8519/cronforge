@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="132" height="20" role="img" aria-label="TypeScript: Strict">
+  <title>TypeScript: Strict</title>
+  <linearGradient id="s" x2="0" y2="100%">
+    <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>
+    <stop offset="1" stop-opacity=".1"/>
+  </linearGradient>
+  <clipPath id="r">
+    <rect width="132" height="20" rx="3" fill="#fff"/>
+  </clipPath>
+  <g clip-path="url(#r)">
+    <rect width="89" height="20" fill="#555"/>
+    <rect x="89" width="43" height="20" fill="#1E3A5F"/>
+    <rect width="132" height="20" fill="url(#s)"/>
+  </g>
+  <g transform="translate(5,3) scale(0.5833)">
+    <rect width="24" height="24" rx="3" fill="#3178C6"/>
+    <path d="M13.5 13.4H10.7V21H8.4V13.4H5.6V11.4H13.5V13.4ZM17.9 21.2C16.7 21.2 15.6 20.9 14.9 20.5V18.3C15.7 18.8 16.7 19.2 17.7 19.2C18.8 19.2 19.4 18.8 19.4 18.2C19.4 17.6 18.9 17.3 17.6 16.8C15.7 16.1 14.8 15.2 14.8 13.7C14.8 12.1 16.2 11.1 18.3 11.1C19.4 11.1 20.3 11.3 21 11.7V13.8C20.2 13.3 19.3 13 18.4 13C17.5 13 17 13.3 17 13.8C17 14.4 17.5 14.7 18.7 15.1C20.7 15.8 21.7 16.7 21.7 18.2C21.7 20.1 20.2 21.2 17.9 21.2Z" fill="#FFFFFF"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="11">
+    <text aria-hidden="true" x="53.5" y="15" fill="#010101" fill-opacity=".3">TypeScript</text>
+    <text x="53.5" y="14" fill="#fff">TypeScript</text>
+    <text aria-hidden="true" x="110.5" y="15" fill="#010101" fill-opacity=".3">Strict</text>
+    <text x="110.5" y="14" fill="#fff">Strict</text>
+  </g>
+</svg>

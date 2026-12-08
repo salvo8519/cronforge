@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="84" height="20" role="img" aria-label="React: 19">
+  <title>React: 19</title>
+  <linearGradient id="s" x2="0" y2="100%">
+    <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>
+    <stop offset="1" stop-opacity=".1"/>
+  </linearGradient>
+  <clipPath id="r">
+    <rect width="84" height="20" rx="3" fill="#fff"/>
+  </clipPath>
+  <g clip-path="url(#r)">
+    <rect width="61" height="20" fill="#555"/>
+    <rect x="61" width="23" height="20" fill="#1E3A5F"/>
+    <rect width="84" height="20" fill="url(#s)"/>
+  </g>
+  <g transform="translate(5,3) scale(0.5833)">
+    <circle cx="12" cy="12" r="2.2" fill="#61DAFB"/>
+    <ellipse cx="12" cy="12" rx="10" ry="4" fill="none" stroke="#61DAFB" stroke-width="1.5"/>
+    <ellipse cx="12" cy="12" rx="10" ry="4" fill="none" stroke="#61DAFB" stroke-width="1.5" transform="rotate(60 12 12)"/>
+    <ellipse cx="12" cy="12" rx="10" ry="4" fill="none" stroke="#61DAFB" stroke-width="1.5" transform="rotate(120 12 12)"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="11">
+    <text aria-hidden="true" x="39.5" y="15" fill="#010101" fill-opacity=".3">React</text>
+    <text x="39.5" y="14" fill="#fff">React</text>
+    <text aria-hidden="true" x="72.5" y="15" fill="#010101" fill-opacity=".3">19</text>
+    <text x="72.5" y="14" fill="#fff">19</text>
+  </g>
+</svg>

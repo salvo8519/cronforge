@@ -15,35 +15,31 @@
 
 <p>
   <a href="https://github.com/salvo8519/cronforge/actions/workflows/ci.yml"><img src="https://github.com/salvo8519/cronforge/actions/workflows/ci.yml/badge.svg" alt="CronForge CI" /></a>
-  <a href="https://salvo8519.github.io/cronforge/it/"><img src="https://img.shields.io/badge/docs-EN%20%C2%B7%20IT-1D4ED8?style=flat" alt="Documentazione EN · IT" /></a>
-  <a href="https://salvo8519.github.io/cronforge/scalar.html"><img src="https://img.shields.io/badge/API-OpenAPI_3.1_%C2%B7_Scalar-2563EB?style=flat" alt="OpenAPI 3.1 Scalar" /></a>
-  <a href="#benchmark-verificati-e-suite-di-test-automatizzati"><img src="https://img.shields.io/badge/test-51_superati-2EA043?style=flat" alt="Test 51 superati" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/licenza-Apache--2.0-D97706?style=flat" alt="Licenza Apache-2.0" /></a>
+  <a href="https://salvo8519.github.io/cronforge/it/"><img src="./docs-site/assets/badges/docs-en-it.svg" alt="Documentazione EN · IT" /></a>
+  <a href="https://salvo8519.github.io/cronforge/scalar.html"><img src="./docs-site/assets/badges/api-openapi.svg" alt="OpenAPI 3.1 Scalar" /></a>
+  <a href="./LICENSE"><img src="./docs-site/assets/badges/licenza-apache.svg" alt="Licenza Apache-2.0" /></a>
 </p>
 
 <p>
-  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-Strict-1E3A5F?style=flat&logo=typescript&logoColor=white" alt="TypeScript Strict" /></a>
-  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-26_LTS-1E3A5F?style=flat&logo=nodedotjs&logoColor=white" alt="Node.js 26 LTS" /></a>
-  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19-1E3A5F?style=flat&logo=react&logoColor=61DAFB" alt="React 19" /></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/runner-Rust_PGID-1E3A5F?style=flat&logo=rust&logoColor=white" alt="Rust PGID Runner" /></a>
-  <a href="https://www.postgresql.org/"><img src="https://img.shields.io/badge/storage-SQLite_%7C_PostgreSQL_HA-1E3A5F?style=flat" alt="SQLite e PostgreSQL HA" /></a>
-  <a href="#consegna-asincrona-dei-risultati-claim-check-ed-event-bus-pluggable"><img src="https://img.shields.io/badge/event_bus-NATS_%7C_Kafka_ready-0D9488?style=flat" alt="NATS e Kafka Ready" /></a>
+  <a href="https://www.typescriptlang.org/"><img src="./docs-site/assets/badges/typescript.svg" alt="TypeScript Strict" /></a>
+  <a href="https://nodejs.org/"><img src="./docs-site/assets/badges/nodejs.svg" alt="Node.js 26 LTS" /></a>
+  <a href="https://react.dev/"><img src="./docs-site/assets/badges/react.svg" alt="React 19" /></a>
+  <a href="https://www.rust-lang.org/"><img src="./docs-site/assets/badges/rust-runner.svg" alt="Rust PGID Runner" /></a>
+  <a href="https://www.postgresql.org/"><img src="./docs-site/assets/badges/storage.svg" alt="SQLite e PostgreSQL HA" /></a>
+  <a href="#consegna-asincrona-dei-risultati-claim-check-ed-event-bus-pluggable"><img src="./docs-site/assets/badges/event-bus.svg" alt="NATS e Kafka Ready" /></a>
 </p>
 
 <p>
-  <a href="https://salvo8519.github.io/cronforge/it/">Documentazione</a> &nbsp;·&nbsp;
-  <a href="https://salvo8519.github.io/cronforge/scalar.html">Riferimento API</a> &nbsp;·&nbsp;
-  <a href="#anteprima-del-prodotto">Anteprima Prodotto</a> &nbsp;·&nbsp;
-  <a href="#sintesi-esecutiva-e-proposta-di-valore">Proposta di Valore</a> &nbsp;·&nbsp;
-  <a href="#perché-è-rilevante-a-livello-architetturale">Architettura</a> &nbsp;·&nbsp;
-  <a href="#avvio-rapido-sviluppo-locale">Avvio Rapido</a>
+  <a href="https://salvo8519.github.io/cronforge/it/">Documentazione</a> ·
+  <a href="https://salvo8519.github.io/cronforge/scalar.html">Riferimento&nbsp;API</a> ·
+  <a href="#anteprima-del-prodotto">Anteprima&nbsp;Prodotto</a> ·
+  <a href="#architettura-tecnica-e-backend">Architettura</a> ·
+  <a href="#avvio-rapido-sviluppo-locale">Avvio&nbsp;Rapido</a>
 </p>
 
 </div>
 
 ---
-
-## Sintesi Esecutiva e Proposta di Valore
 
 Ogni azienda dipende da decine di processi operativi ricorrenti: esportazioni contabili giornaliere dall'ERP, scambio di ordini e fatture via SFTP con banche o fornitori, invio programmato di report direzionali via email, archiviazione documentale, sincronizzazione di database o controlli notturni sui sistemi. Nella maggior parte delle organizzazioni queste attività finiscono sparse tra script non documentati sui server, operazioni manuali e servizi cloud frammentati — con il risultato che i fallimenti silenziosi emergono solo quando chiama un cliente o un responsabile, le credenziali vengono salvate in chiaro e gli audit di conformità diventano un'incognita.
 

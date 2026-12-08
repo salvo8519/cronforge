@@ -31,8 +31,6 @@ git clone https://github.com/salvo8519/cronforge.git && cd cronforge && npm inst
 
 ---
 
-## Sintesi Esecutiva e Proposta di Valore
-
 Ogni azienda dipende ogni giorno da decine di processi operativi ricorrenti: esportazioni contabili dall'ERP, scambio di file ordini e fatture via SFTP con banche o fornitori, invio di report direzionali via email, archiviazione di documenti, sincronizzazione di database e controlli notturni di sistema. Nella pratica, questi flussi finiscono sparsi su server non documentati, script manuali o strumenti scollegati: quando un processo si blocca nessuno se ne accorge finché non chiama un cliente o un responsabile, le credenziali restano scritte in chiaro e gli audit di conformità diventano un problema.
 
 **CronForge** risolve questa frammentazione portando tutte le automazioni aziendali e IT in **un unico pannello di controllo self-hosted**, strutturato con la chiarezza di un ERP enterprise (**Operazioni**, **Governance** e **Sicurezza**). I team dispongono di modelli pronti all'uso che coprono circa l'80% delle automazioni aziendali più comuni, calendari intelligenti con festività e finestre di esclusione, monitoraggio in tempo reale, ripristino immediato dei fallimenti, cassaforte cifrata per le credenziali e registro di audit verificabile — mantenendo il 100% della sovranità sui dati e zero costi SaaS per singola esecuzione.
