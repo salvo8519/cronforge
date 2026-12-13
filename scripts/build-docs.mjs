@@ -23,6 +23,23 @@ function resolveZensicalCommand() {
 
 const cmd = resolveZensicalCommand();
 
+/**
+ * Copies docs-site/docs/_shared/* (stylesheets, images) into docs/en and docs/it. The shared
+ * files are kept once in git; the per-language copies are gitignored and refreshed on every run.
+ */
+function copyShared() {
+  const sharedDir = path.join(DOCS_DIR, 'docs', '_shared');
+  for (const locale of ['en', 'it']) {
+    for (const entry of fs.readdirSync(sharedDir)) {
+      const target = path.join(DOCS_DIR, 'docs', locale, entry);
+      fs.rmSync(target, { recursive: true, force: true });
+      fs.cpSync(path.join(sharedDir, entry), target, { recursive: true });
+    }
+  }
+}
+
+copyShared();
+
 if (MODE === 'serve') {
   console.log('[docs:dev] Serving Zensical English portal (live reload)...');
   execFileSync(cmd.bin, [...cmd.prefix, 'serve', '-f', 'zensical.toml'], {

@@ -25,6 +25,11 @@ public/assets/aistudio/
 
 # Zensical static portal build artifacts & Python venv
 docs-site/site/
+# Copies of docs-site/docs/_shared made by scripts/build-docs.mjs before every build
+docs-site/docs/en/assets/
+docs-site/docs/en/stylesheets/
+docs-site/docs/it/assets/
+docs-site/docs/it/stylesheets/
 docs-site/.cache/
 .venv/
 

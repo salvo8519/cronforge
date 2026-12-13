@@ -4,11 +4,10 @@
 
 CronForge provides a **bilingual (`EN` / `IT`) Scalar OpenAPI 3.1 Explorer** with verifiable request and response examples so business integrators, engineers, and auditors can inspect and test every automation workflow directly.
 
-<div class="cf-cta-row">
-  <a href="/api/docs?lang=en" target="_blank" rel="noreferrer" class="cf-btn cf-btn-primary">Open Live Scalar Explorer (Try Requests Live) ↗</a>
-  <a href="../scalar.html?lang=en" target="_blank" rel="noreferrer" class="cf-btn cf-btn-secondary">Full-Screen Static Scalar (EN / IT) ↗</a>
-  <a href="../openapi/cronforge-openapi.en.json" target="_blank" rel="noreferrer" class="cf-btn cf-btn-secondary">Download OpenAPI 3.1 JSON</a>
-</div>
+[Full-Screen Static Scalar (EN / IT)](scalar.html?lang=en){ .md-button .md-button--primary target="_blank" rel="noopener" }
+[Download OpenAPI 3.1 JSON](openapi/cronforge-openapi.en.json){ .md-button }
+
+**Open Live Scalar Explorer (Try Requests Live)**: on a running CronForge installation, at `<base URL>/api/docs?lang=en`. The static explorer below documents the same API without a server.
 
 ## What You Can Verify & Test in Scalar
 
@@ -25,4 +24,6 @@ CronForge provides a **bilingual (`EN` / `IT`) Scalar OpenAPI 3.1 Explorer** wit
 
 ## Embedded Scalar Preview (Switch EN / IT Inside Toolbar)
 
-<iframe src="../scalar.html?lang=en" title="CronForge Scalar OpenAPI 3.1 Explorer" class="cf-scalar-frame"></iframe>
+<div class="cf-scalar-frame">
+  <iframe src="scalar.html?lang=en" title="CronForge Scalar OpenAPI 3.1 Explorer" loading="lazy"></iframe>
+</div>

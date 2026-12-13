@@ -4,11 +4,10 @@
 
 CronForge include un **Explorer Scalar OpenAPI 3.1 bilingue (`EN` / `IT`)** con esempi di richiesta e risposta pronti al test, pensato per consentire a integratori, sviluppatori e auditor di verificare dal vivo ogni automazione, esecuzione, log e metrica.
 
-<div class="cf-cta-row">
-  <a href="/api/docs?lang=it" target="_blank" rel="noreferrer" class="cf-btn cf-btn-primary">Apri Scalar Live (Testa le Chiamate dal Vivo) ↗</a>
-  <a href="../scalar.html?lang=it" target="_blank" rel="noreferrer" class="cf-btn cf-btn-secondary">Scalar Statico a Schermo Intero (EN / IT) ↗</a>
-  <a href="../openapi/cronforge-openapi.it.json" target="_blank" rel="noreferrer" class="cf-btn cf-btn-secondary">Scarica OpenAPI 3.1 JSON (IT)</a>
-</div>
+[Scalar Statico a Schermo Intero (EN / IT)](scalar.html?lang=it){ .md-button .md-button--primary target="_blank" rel="noopener" }
+[Scarica OpenAPI 3.1 JSON (IT)](openapi/cronforge-openapi.it.json){ .md-button }
+
+**Apri Scalar Live (Testa le Chiamate dal Vivo)**: su un'installazione di CronForge in esecuzione, all'indirizzo `<base URL>/api/docs?lang=it`. L'explorer statico qui sotto documenta la stessa API senza server.
 
 ## Cosa Puoi Verificare e Testare in Scalar
 
@@ -25,4 +24,6 @@ CronForge include un **Explorer Scalar OpenAPI 3.1 bilingue (`EN` / `IT`)** con 
 
 ## Anteprima Scalar Integrata (Cambio Lingua EN / IT nella Barra in Alto)
 
-<iframe src="../scalar.html?lang=it" title="CronForge Scalar OpenAPI 3.1 Explorer (IT)" class="cf-scalar-frame"></iframe>
+<div class="cf-scalar-frame">
+  <iframe src="scalar.html?lang=it" title="CronForge Scalar OpenAPI 3.1 Explorer (IT)" loading="lazy"></iframe>
+</div>
