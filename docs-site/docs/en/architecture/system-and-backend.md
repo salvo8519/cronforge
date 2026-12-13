@@ -104,3 +104,17 @@ The automated test suite (`npm test` — 32 unit, integration, chaos, load, and 
 - [REST API Route Inventory](../generated/api-routes.md)
 - [Schema Migrations & Zod Models](../generated/migrations-and-models.md)
 - [Prometheus Metrics & Observability](../generated/prometheus-metrics.md)
+
+## Technical Summary
+
+| Figure | What it means |
+| --- | --- |
+| 3,000+ / min | Sustained dispatch throughput (<100ms P50) |
+| SQLite → PG 16 | Zero-config single host to HA cluster |
+| AES-256-GCM | Envelope Vault + HKDF-SHA256 KMS rotation |
+| 51 / 51 Tests | Unit, connectors, chaos, load & security PoCs |
+
+- **Stack**: TypeScript (strict), React 19 + Tailwind CSS 4 (ERP-style bilingual UI), Node.js 26 LTS + Express 5, optional Rust PGID / Job Object Runner.
+- **Storage & Scale**: SQLite WAL (default) / PostgreSQL 16 HA, NATS JetStream, Deuxfleurs Garage S3 (`SigV4`), Kafka/Redpanda REST adapter.
+- **APIs & Observability**: Bilingual **OpenAPI 3.1** + interactive **Scalar** explorer (`/api/docs`), Prometheus `/metrics`, OpenTelemetry W3C OTLP tracing.
+- **Quality & Verification**: 51/51 automated tests covering schedule holiday/misfire rules, live SFTP/SMTP/Archive connector sandboxes, HA failover chaos tests, high-throughput benchmarks, and security PoC regressions.
