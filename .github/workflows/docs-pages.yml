@@ -51,7 +51,8 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Above the deploy timeout below, so the action reports its own result.
+    timeout-minutes: 35
     concurrency:
       group: pages
       cancel-in-progress: false
@@ -65,3 +66,8 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          # GitHub Pages can take more than the default 10 minutes to queue and sync its CDN:
+          # on 2026-12-13 a deploy failed at 9m43s and its re-run took 5m30s, against the usual
+          # 10 seconds. The value is in milliseconds (30 minutes), as in Fairmark.
+          timeout: 1800000
