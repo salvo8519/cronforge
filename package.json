@@ -28,6 +28,7 @@
     "docs:build": "npm run docs:sync && node scripts/build-docs.mjs build"
   },
   "dependencies": {
+    "@electric-sql/pglite": "0.5.17",
     "@tailwindcss/vite": "^4.3.3",
     "@types/archiver": "^8.0.0",
     "@types/compression": "^1.8.1",
@@ -38,11 +39,13 @@
     "archiver": "^8.0.0",
     "compression": "^1.8.2",
     "dotenv": "^18.0.10",
+    "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
     "lucide-react": "^1.90.0",
     "nats": "^2.29.3",
     "nodemailer": "^10.6.6",
     "pg": "^8.23.1",
+    "pino": "^10.4.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "ssh2-sftp-client": "^13.0.1",
@@ -50,11 +53,14 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "drizzle-kit": "^0.31.11",
     "esbuild": "^0.28.0",
+    "playwright-core": "^1.65.2",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
