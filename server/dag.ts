@@ -33,23 +33,41 @@ function conditionMatches(condition: DagCondition, status: RunStatus): boolean {
   return false;
 }
 
+function toDependencyRecord(row: {
+  id: string;
+  parentJobId: string;
+  childJobId: string;
+  condition: string;
+  joinMode: string;
+  createdAt: string;
+}): JobDependencyRecord {
+  return {
+    id: row.id,
+    parentJobId: row.parentJobId,
+    childJobId: row.childJobId,
+    condition: (row.condition === 'ON_FAILURE' || row.condition === 'ALWAYS'
+      ? row.condition
+      : 'ON_SUCCESS') as DagCondition,
+    joinMode: (row.joinMode === 'ANY_PARENT' ? 'ANY_PARENT' : 'ALL_PARENTS') as DagJoinMode,
+    createdAt: row.createdAt,
+  };
+}
+
 export class DagService {
   constructor(private readonly store: ControlPlaneDb) {}
 
-  public listDependencies(): JobDependencyRecord[] {
-    const rows = this.store.db
-      .prepare('SELECT id, parent_job_id, child_job_id, condition, join_mode, created_at FROM job_dependencies ORDER BY created_at ASC')
-      .all() as Array<Record<string, unknown>>;
-    return rows.map(mapDependencyRow);
+  public async listDependencies(): Promise<JobDependencyRecord[]> {
+    const rows = await this.store.repos.dagXcom.listAllDependencies();
+    return rows.map(toDependencyRecord);
   }
 
-  public addDependency(params: {
+  public async addDependency(params: {
     parentJobId: string;
     childJobId: string;
     condition?: DagCondition;
     joinMode?: DagJoinMode;
     actor?: { id: string; email: string; ip?: string };
-  }): JobDependencyRecord {
+  }): Promise<JobDependencyRecord> {
     const parentId = params.parentJobId.trim();
     const childId = params.childJobId.trim();
     if (!parentId || !childId) {
@@ -59,8 +77,10 @@ export class DagService {
       throw new Error('A job cannot depend on itself');
     }
 
-    const parentExists = this.store.db.prepare('SELECT id FROM jobs WHERE id = ?').get(parentId);
-    const childExists = this.store.db.prepare('SELECT id FROM jobs WHERE id = ?').get(childId);
+    const [parentExists, childExists] = await Promise.all([
+      this.store.repos.jobs.getJobById(parentId),
+      this.store.repos.jobs.getJobById(childId),
+    ]);
     if (!parentExists || !childExists) {
       throw new Error('Parent or child job not found');
     }
@@ -69,30 +89,23 @@ export class DagService {
       params.condition === 'ON_FAILURE' || params.condition === 'ALWAYS' ? params.condition : 'ON_SUCCESS';
     const joinMode: DagJoinMode = params.joinMode === 'ANY_PARENT' ? 'ANY_PARENT' : 'ALL_PARENTS';
 
-    if (this.wouldCreateCycle(parentId, childId)) {
+    if (await this.wouldCreateCycle(parentId, childId)) {
       throw new Error('Dependency rejected: adding this edge would create a cycle in the workflow DAG');
     }
 
     const id = `dep_${crypto.randomBytes(6).toString('hex')}`;
-    const now = new Date().toISOString();
+    const saved = await this.store.repos.dagXcom.upsertDependency({
+      id,
+      parentJobId: parentId,
+      childJobId: childId,
+      condition,
+      joinMode,
+      createdAt: new Date(),
+    });
 
-    this.store.db
-      .prepare(
-        `INSERT INTO job_dependencies (id, parent_job_id, child_job_id, condition, join_mode, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(parent_job_id, child_job_id) DO UPDATE SET
-           condition = excluded.condition,
-           join_mode = excluded.join_mode`
-      )
-      .run(id, parentId, childId, condition, joinMode, now);
-
-    const saved = this.store.db
-      .prepare('SELECT * FROM job_dependencies WHERE parent_job_id = ? AND child_job_id = ?')
-      .get(parentId, childId) as Record<string, unknown>;
-
-    const record = mapDependencyRow(saved);
+    const record = toDependencyRecord(saved);
     if (params.actor) {
-      this.store.appendAudit({
+      await this.store.appendAudit({
         actorId: params.actor.id,
         actorEmail: params.actor.email,
         action: 'DAG_DEPENDENCY_SAVED',
@@ -105,11 +118,10 @@ export class DagService {
     return record;
   }
 
-  public removeDependency(id: string, actor?: { id: string; email: string; ip?: string }): boolean {
-    const res = this.store.db.prepare('DELETE FROM job_dependencies WHERE id = ?').run(id);
-    const deleted = Number(res.changes) > 0;
+  public async removeDependency(id: string, actor?: { id: string; email: string; ip?: string }): Promise<boolean> {
+    const deleted = await this.store.repos.dagXcom.deleteDependency(id);
     if (deleted && actor) {
-      this.store.appendAudit({
+      await this.store.appendAudit({
         actorId: actor.id,
         actorEmail: actor.email,
         action: 'DAG_DEPENDENCY_DELETED',
@@ -125,8 +137,8 @@ export class DagService {
    * DFS reachability check: if `parentJobId` is reachable starting from `childJobId`,
    * then adding edge `parentJobId -> childJobId` would create a cycle.
    */
-  public wouldCreateCycle(parentJobId: string, childJobId: string): boolean {
-    const edges = this.listDependencies();
+  public async wouldCreateCycle(parentJobId: string, childJobId: string): Promise<boolean> {
+    const edges = await this.listDependencies();
     const adj = new Map<string, string[]>();
     for (const e of edges) {
       const list = adj.get(e.parentJobId) ?? [];
@@ -153,38 +165,31 @@ export class DagService {
    * Determines which downstream child jobs are ready to be launched (supporting both
    * parallel fan-out and multi-parent ALL_PARENTS / ANY_PARENT fan-in joins) for a given workflowRunId.
    */
-  public resolveReadyChildren(
+  public async resolveReadyChildren(
     completedParentJobId: string,
     parentStatus: RunStatus,
     workflowRunId: string
-  ): Array<{ childJobId: string; matchedEdgeId: string }> {
-    const outgoing = this.store.db
-      .prepare('SELECT * FROM job_dependencies WHERE parent_job_id = ?')
-      .all(completedParentJobId) as Array<Record<string, unknown>>;
-
-    if (outgoing.length === 0) return [];
+  ): Promise<Array<{ childJobId: string; matchedEdgeId: string }>> {
+    const outgoingRows = await this.store.repos.dagXcom.listChildrenOf(completedParentJobId);
+    if (outgoingRows.length === 0) return [];
 
     const ready: Array<{ childJobId: string; matchedEdgeId: string }> = [];
 
-    for (const edgeRow of outgoing) {
-      const edge = mapDependencyRow(edgeRow);
+    for (const edgeRow of outgoingRows) {
+      const edge = toDependencyRecord(edgeRow);
       if (!conditionMatches(edge.condition, parentStatus)) {
         continue;
       }
 
-      // Skip paused jobs
-      const childJob = this.store.db
-        .prepare('SELECT id, status FROM jobs WHERE id = ?')
-        .get(edge.childJobId) as { id: string; status: string } | undefined;
+      const childJob = await this.store.repos.jobs.getJobById(edge.childJobId);
       if (!childJob || childJob.status === 'PAUSED') {
         continue;
       }
 
-      // Prevent duplicate execution of the same child within the same workflowRunId
-      const alreadyRan = this.store.db
-        .prepare('SELECT id FROM job_runs WHERE job_id = ? AND workflow_run_id = ? LIMIT 1')
-        .get(edge.childJobId, workflowRunId);
-      if (alreadyRan) {
+      const existingChildRuns = await this.store.repos.jobs.listRunsByWorkflowAndJobIds(workflowRunId, [
+        edge.childJobId,
+      ]);
+      if (existingChildRuns.length > 0) {
         continue;
       }
 
@@ -194,13 +199,25 @@ export class DagService {
       }
 
       // ALL_PARENTS join: verify every incoming parent edge has a terminal run in this workflowRunId matching its condition
-      const allIncoming = this.store.db
-        .prepare('SELECT * FROM job_dependencies WHERE child_job_id = ?')
-        .all(edge.childJobId) as Array<Record<string, unknown>>;
+      const allIncomingRows = await this.store.repos.dagXcom.listParentsOf(edge.childJobId);
+      const otherParentIds = allIncomingRows
+        .map((r) => r.parentJobId)
+        .filter((pid) => pid !== completedParentJobId);
+      const otherRuns =
+        otherParentIds.length > 0
+          ? await this.store.repos.jobs.listRunsByWorkflowAndJobIds(workflowRunId, otherParentIds)
+          : [];
+
+      const latestByJob = new Map<string, RunStatus>();
+      for (const run of otherRuns) {
+        if (!latestByJob.has(run.jobId)) {
+          latestByJob.set(run.jobId, run.status as RunStatus);
+        }
+      }
 
       let allSatisfied = true;
-      for (const incRow of allIncoming) {
-        const inc = mapDependencyRow(incRow);
+      for (const incRow of allIncomingRows) {
+        const inc = toDependencyRecord(incRow);
         if (inc.parentJobId === completedParentJobId) {
           if (!conditionMatches(inc.condition, parentStatus)) {
             allSatisfied = false;
@@ -208,18 +225,12 @@ export class DagService {
           }
           continue;
         }
-        const parentRun = this.store.db
-          .prepare(
-            `SELECT status FROM job_runs
-             WHERE job_id = ? AND workflow_run_id = ?
-             ORDER BY started_at DESC LIMIT 1`
-          )
-          .get(inc.parentJobId, workflowRunId) as { status: RunStatus } | undefined;
-        if (!parentRun || parentRun.status === 'QUEUED' || parentRun.status === 'RUNNING') {
+        const parentRunStatus = latestByJob.get(inc.parentJobId);
+        if (!parentRunStatus || parentRunStatus === 'QUEUED' || parentRunStatus === 'RUNNING') {
           allSatisfied = false;
           break;
         }
-        if (!conditionMatches(inc.condition, parentRun.status)) {
+        if (!conditionMatches(inc.condition, parentRunStatus)) {
           allSatisfied = false;
           break;
         }
@@ -233,19 +244,14 @@ export class DagService {
     return ready;
   }
 
-  public getGraphSnapshot(): DagGraphSnapshot {
-    const jobs = this.store.db
-      .prepare('SELECT id, name, slug, runtime, status, last_run_status, cron_expression FROM jobs ORDER BY name ASC')
-      .all() as Array<{
-      id: string;
-      name: string;
-      slug: string;
-      runtime: string;
-      status: string;
-      last_run_status: string | null;
-      cron_expression: string;
-    }>;
-    const edges = this.listDependencies();
+  public async getGraphSnapshot(): Promise<DagGraphSnapshot> {
+    const [jobs, edges, recentWorkflows] = await Promise.all([
+      this.store.repos.jobs.listAllJobs(),
+      this.listDependencies(),
+      this.store.repos.dagXcom.listRecentWorkflowSummaries(12),
+    ]);
+
+    const sortedJobs = [...jobs].sort((a, b) => a.name.localeCompare(b.name));
 
     // Compute topological depth (level) per node for clean left-to-right visual DAG rendering
     const parentsMap = new Map<string, string[]>();
@@ -270,64 +276,21 @@ export class DagService {
       return lvl;
     };
 
-    const nodes: DagGraphNode[] = jobs.map((j) => ({
+    const nodes: DagGraphNode[] = sortedJobs.map((j) => ({
       id: j.id,
       name: j.name,
       slug: j.slug,
       runtime: j.runtime,
       status: j.status,
-      lastRunStatus: j.last_run_status,
-      cronExpression: j.cron_expression,
+      lastRunStatus: j.lastRunStatus,
+      cronExpression: j.cronExpression,
       level: computeLevel(j.id),
     }));
-
-    const wfRows = this.store.db
-      .prepare(
-        `SELECT workflow_run_id,
-                MIN(started_at) as started_at,
-                COUNT(*) as total_runs,
-                SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END) as succeeded,
-                SUM(CASE WHEN status IN ('FAILED', 'TIMEOUT', 'KILLED') THEN 1 ELSE 0 END) as failed,
-                SUM(CASE WHEN status IN ('QUEUED', 'RUNNING') THEN 1 ELSE 0 END) as running
-         FROM job_runs
-         WHERE workflow_run_id IS NOT NULL
-         GROUP BY workflow_run_id
-         ORDER BY started_at DESC
-         LIMIT 12`
-      )
-      .all() as Array<{
-      workflow_run_id: string;
-      started_at: string;
-      total_runs: number;
-      succeeded: number;
-      failed: number;
-      running: number;
-    }>;
 
     return {
       nodes,
       edges,
-      recentWorkflows: wfRows.map((w) => ({
-        workflowRunId: w.workflow_run_id,
-        startedAt: w.started_at,
-        totalRuns: Number(w.total_runs),
-        succeeded: Number(w.succeeded),
-        failed: Number(w.failed),
-        running: Number(w.running),
-      })),
+      recentWorkflows,
     };
   }
-}
-
-function mapDependencyRow(row: Record<string, unknown>): JobDependencyRecord {
-  return {
-    id: String(row.id),
-    parentJobId: String(row.parent_job_id),
-    childJobId: String(row.child_job_id),
-    condition: (row.condition === 'ON_FAILURE' || row.condition === 'ALWAYS'
-      ? row.condition
-      : 'ON_SUCCESS') as DagCondition,
-    joinMode: (row.join_mode === 'ANY_PARENT' ? 'ANY_PARENT' : 'ALL_PARENTS') as DagJoinMode,
-    createdAt: String(row.created_at),
-  };
 }

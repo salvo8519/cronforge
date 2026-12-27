@@ -1,15 +1,15 @@
 # Deploy, Scalabilità e Operazioni
 
-CronForge supporta una progressione operativa graduale: avvio in 60 secondi su un singolo laptop o VM con SQLite WAL, fino alla promozione verso un cluster HA ridondato multi-nodo quando crescono volumi o requisiti di compliance.
+CronForge usa un unico dialetto **PostgreSQL 18** in ogni ambiente: avvio in 60 secondi su un singolo laptop o VM con **PGlite 0.5.17** integrato (PostgreSQL 18.7 in `./data/pg18`), fino alla promozione verso un cluster HA PostgreSQL 18 multi-nodo quando crescono volumi o requisiti di compliance.
 
-## 1. Sviluppo Locale (SQLite WAL Zero-Config)
+## 1. Sviluppo Locale (PostgreSQL 18 Integrato Zero-Config via PGlite)
 
 ```bash
 git clone https://github.com/salvo8519/cronforge.git
 cd cronforge
 cp .env.example .env
-npm install
-npm run dev
+npm ci
+npm run dev   # oppure: make dev
 ```
 
 Apri `http://localhost:3000`. La **Scalar API Reference** live bilingue è immediatamente raggiungibile su `http://localhost:3000/api/docs?lang=it`.
@@ -36,14 +36,17 @@ npm start
 - Attiva la protezione Bearer Token su `/metrics` e l'autenticazione su `/api/docs` da *Sicurezza → Cluster*.
 - Pianifica snapshot di backup cifrati (`POST /api/v1/security/backups`) verso storage esterno e verifica periodicamente l'integrità della catena hash dell'Audit Log (`GET /api/v1/audit/verify`).
 
-## 3. Cluster HA High-Scale (`PostgreSQL 16` + `NATS JetStream` + `Garage S3`)
+## 3. Cluster HA High-Scale (`PostgreSQL 18` + `Caddy` + `NATS JetStream` + `Garage S3`)
 
 ```bash
 export CRONFORGE_MASTER_KEY="$(openssl rand -hex 32)"
 export POSTGRES_PASSWORD="$(openssl rand -base64 24)"
+export POSTGRES_APP_PASSWORD="$(openssl rand -base64 24)"
 # Sostituisci i token placeholder in garage.toml prima dell'avvio
 docker compose -f docker-compose.highscale.yml up -d --build
 ```
+
+Lo stack Compose esegue una volta il servizio `cronforge-migrate` come proprietario dello schema (`cf_owner`) con advisory lock PostgreSQL prima di avviare le due repliche `cronforge-api` (dietro `caddy:2-alpine` sulla porta `3000` con supporto streaming SSE) e `cronforge-scheduler` con il ruolo applicativo a privilegi minimi `cf_app`.
 
 ### Separazione dei Ruoli del Control Plane (`CRONFORGE_ROLE`)
 - `CRONFORGE_ROLE=api`: Pod HTTP/SSE stateless dietro un load balancer.

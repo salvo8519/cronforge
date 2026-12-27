@@ -1,0 +1,54 @@
+{
+  "status": 200,
+  "shape": {
+    "api_version": "string",
+    "data": {
+      "logs": [
+        {
+          "id": "number",
+          "line": "string",
+          "runId": "string",
+          "stream": "string",
+          "ts": "string"
+        }
+      ],
+      "run": {
+        "agentId": "null",
+        "attempt": "number",
+        "callbackUrl": "null",
+        "correlationId": "null",
+        "dryRun": "boolean",
+        "durationMs": "number",
+        "envOverrides": {},
+        "errorMessage": "null",
+        "executionMode": "string",
+        "exitCode": "number",
+        "fallbackReason": "null",
+        "finishedAt": "string",
+        "id": "string",
+        "jobId": "string",
+        "jobName": "string",
+        "jobRuntime": "string",
+        "logCompressedBytes": "null",
+        "logLineCount": "null",
+        "logObjectKey": "null",
+        "logStorageBackend": "string",
+        "maxAttempts": "number",
+        "pid": "number",
+        "spanId": "string",
+        "startedAt": "string",
+        "status": "string",
+        "traceId": "string",
+        "trigger": "string",
+        "version": "number",
+        "worker": "string",
+        "workflowRunId": "string"
+      },
+      "source": "string"
+    },
+    "error": "null",
+    "request_id": "string",
+    "success": "boolean",
+    "timestamp": "string"
+  }
+}

@@ -1,8 +1,15 @@
 import type { ControlPlaneDb } from './db.js';
 import { eventBus } from './eventBus.js';
 import type { GarageStorageService } from './garageStorage.js';
-import type { BatchLogEntry } from './repository.js';
+import { logger } from './logger.js';
 import type { RunLogEntry } from './types.js';
+
+export interface BatchLogEntry {
+  runId: string;
+  ts: string;
+  stream: 'stdout' | 'stderr' | 'system';
+  line: string;
+}
 
 const DEFAULT_FLUSH_INTERVAL_MS = 250;
 const DEFAULT_MAX_BATCH_SIZE = 64;
@@ -12,7 +19,7 @@ const DB_PREVIEW_TAIL_LINES = 50;
 /**
  * High-throughput asynchronous log batcher & Garage S3 offload manager.
  * Emits log lines immediately over eventBus for <5ms live UI streaming, while batching
- * relational DB writes (64 lines or 250ms window) to cut DB IOPS by >90%, and automatically
+ * PostgreSQL 18 writes (64 lines or 250ms window) to cut DB IOPS by >90%, and automatically
  * offloading large completed run logs to Garage S3 when configured.
  */
 export class RunLogBatcher {
@@ -22,20 +29,21 @@ export class RunLogBatcher {
   private totalFlushedLines = 0;
   private totalFlushedBatches = 0;
   private droppedOverflowLines = 0;
-  private seqCounter = 0;
+  private seqCounter = 1_000_000;
   private closed = false;
 
   constructor(
     private readonly store: ControlPlaneDb,
     private readonly garage: GarageStorageService,
     private readonly options: { flushIntervalMs?: number; maxBatchSize?: number } = {}
-  ) {
+  ) {}
+
+  public async init(): Promise<void> {
     try {
-      const row = this.store.db.prepare('SELECT COALESCE(MAX(id), 0) as max_id FROM job_run_logs').get() as
-        | { max_id: number }
-        | undefined;
-      this.seqCounter = Number(row?.max_id ?? 0) + 1_000_000;
-    } catch {
+      const maxId = await this.store.repos.jobs.getMaxLogId();
+      this.seqCounter = maxId + 1_000_000;
+    } catch (err) {
+      logger.warn({ err }, 'Could not read initial max log ID; starting sequence counter at 1_000_000');
       this.seqCounter = 1_000_000;
     }
   }
@@ -65,7 +73,9 @@ export class RunLogBatcher {
 
     const maxBatch = this.options.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE;
     if (this.buffer.length >= maxBatch) {
-      void this.flush();
+      if (!this.flushing) {
+        void this.flush();
+      }
       return;
     }
 
@@ -84,56 +94,41 @@ export class RunLogBatcher {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    if (this.flushing) {
-      await this.flushing;
-    }
-    if (this.buffer.length === 0) return 0;
 
-    const batch = this.buffer.splice(0, this.buffer.length);
-    const work = (async () => {
-      try {
-        const count = await this.store.repository.batchInsertRunLogs(batch);
-        this.totalFlushedLines += count;
-        this.totalFlushedBatches += 1;
-        return count;
-      } catch (err) {
-        // Fallback to direct SQLite insert if PG pool temporarily unavailable
+    let totalFlushedThisCall = 0;
+    const maxChunkSize = Math.max(500, this.options.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE);
+
+    while (this.flushing || this.buffer.length > 0) {
+      if (this.flushing) {
+        await this.flushing;
+        continue;
+      }
+      if (this.buffer.length === 0) break;
+
+      const batch = this.buffer.splice(0, maxChunkSize);
+      const work = (async () => {
         try {
-          const stmt = this.store.db.prepare(
-            'INSERT INTO job_run_logs (run_id, ts, stream, line) VALUES (?, ?, ?, ?)'
-          );
-          this.store.db.exec('BEGIN IMMEDIATE');
-          try {
-            for (const e of batch) {
-              stmt.run(e.runId, e.ts, e.stream, e.line);
-            }
-            this.store.db.exec('COMMIT');
-            this.totalFlushedLines += batch.length;
-            this.totalFlushedBatches += 1;
-            return batch.length;
-          } catch (inner) {
-            try {
-              this.store.db.exec('ROLLBACK');
-            } catch {
-              // ignore
-            }
-            throw inner;
-          }
-        } catch {
-          console.error('[CronForge LogBatcher] Failed to flush log batch:', err instanceof Error ? err.message : err);
+          const count = await this.store.repos.jobs.batchInsertLogLines(batch);
+          this.totalFlushedLines += count;
+          this.totalFlushedBatches += 1;
+          return count;
+        } catch (err) {
+          logger.error({ err, batchSize: batch.length }, 'LogBatcher failed to flush log batch to PostgreSQL');
           return 0;
         }
-      }
-    })();
+      })();
 
-    this.flushing = work;
-    try {
-      return await work;
-    } finally {
-      if (this.flushing === work) {
-        this.flushing = null;
+      this.flushing = work;
+      try {
+        totalFlushedThisCall += await work;
+      } finally {
+        if (this.flushing === work) {
+          this.flushing = null;
+        }
       }
     }
+
+    return totalFlushedThisCall;
   }
 
   /**
@@ -149,9 +144,7 @@ export class RunLogBatcher {
     }
 
     const cfg = this.garage.getPublicConfig();
-    const rows = this.store.db
-      .prepare('SELECT id, run_id, ts, stream, line FROM job_run_logs WHERE run_id = ? ORDER BY id ASC')
-      .all(runId) as Array<{ id: number; run_id: string; ts: string; stream: string; line: string }>;
+    const rows = await this.store.repos.jobs.listRunLogs(runId, 0, 100_000);
 
     if (rows.length === 0) {
       return { offloaded: false, objectKey: null };
@@ -163,34 +156,30 @@ export class RunLogBatcher {
     }
 
     const entries: RunLogEntry[] = rows.map((r) => ({
-      id: Number(r.id),
-      runId: String(r.run_id),
-      ts: String(r.ts),
-      stream: (r.stream === 'stderr' || r.stream === 'system' ? r.stream : 'stdout') as RunLogEntry['stream'],
-      line: String(r.line),
+      id: r.id,
+      runId: r.runId,
+      ts: r.ts,
+      stream: r.stream,
+      line: r.line,
     }));
 
     try {
       const uploaded = await this.garage.putGzippedRunLogs(runId, entries);
-      this.store.db
-        .prepare(
-          `UPDATE job_runs
-           SET log_storage_backend = 'garage', log_object_key = ?, log_compressed_bytes = ?, log_line_count = ?
-           WHERE id = ?`
-        )
-        .run(uploaded.objectKey, uploaded.compressedBytes, uploaded.lineCount, runId);
+      await this.store.repos.jobs.updateRun(runId, {
+        logStorageBackend: 'garage',
+        logObjectKey: uploaded.objectKey,
+        logCompressedBytes: uploaded.compressedBytes,
+        logLineCount: uploaded.lineCount,
+      });
 
-      // Keep only the last DB_PREVIEW_TAIL_LINES rows in SQLite/PG to reclaim relational IOPS/space
+      // Keep only the last DB_PREVIEW_TAIL_LINES rows in PostgreSQL to reclaim relational IOPS/space
       if (rows.length > DB_PREVIEW_TAIL_LINES) {
-        const cutoffId = rows[rows.length - DB_PREVIEW_TAIL_LINES].id;
-        this.store.db.prepare('DELETE FROM job_run_logs WHERE run_id = ? AND id < ?').run(runId, cutoffId);
+        const cutoffId = rows[rows.length - DB_PREVIEW_TAIL_LINES]!.id;
+        await this.store.repos.jobs.deleteRunLogsBeforeId(runId, cutoffId);
       }
       return { offloaded: true, objectKey: uploaded.objectKey };
     } catch (err) {
-      console.error(
-        `[CronForge Garage] Offload failed for run ${runId} (kept safely in DB):`,
-        err instanceof Error ? err.message : err
-      );
+      logger.error({ err, runId }, 'Garage S3 offload failed (logs kept safely in DB)');
       return { offloaded: false, objectKey: null };
     }
   }

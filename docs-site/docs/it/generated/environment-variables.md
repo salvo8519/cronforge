@@ -3,7 +3,7 @@
 # Variabili di Ambiente
 
 !!! info "Generato automaticamente dalla codebase"
-    Estratto automaticamente da `.env.example` (**33** parametri configurabili). Esegui `npm run docs:sync` dopo aver modificato `.env.example`.
+    Estratto automaticamente da `.env.example` (**37** parametri configurabili). Esegui `npm run docs:sync` dopo aver modificato `.env.example`.
 
 ## Core Control Plane
 
@@ -43,9 +43,13 @@
 
 | Variabile | Default | Descrizione |
 |---|---|---|
-| `DB_PATH` | `./data/cronforge.db` | DB_PATH / CRONFORGE_DB_PATH: Path to SQLite WAL database file (zero-config default) |
-| `DATABASE_URL` | `(unset)` | Optional PostgreSQL connection string for multi-node HA leader election & persistence Example: DATABASE_URL="postgresql://cronforge:STRONG_PASSWORD@postgres.internal:5432/cronforge" |
+| `CRONFORGE_DATA_DIR` | `./data/pg18` | Local directory for zero-config embedded PostgreSQL 18 (PGlite 0.5.17) when DATABASE_URL is unset |
+| `DATABASE_URL` | `(unset)` | PostgreSQL 18 runtime connection string (uses least-privilege cf_app role in HA production) Leave empty to run embedded PGlite (PostgreSQL 18.7) in CRONFORGE_DATA_DIR. Example: DATABASE_URL="postgresql://cf_app:STRONG_APP_PASSWORD@postgres.internal:5432/cronforge" |
+| `DATABASE_ADMIN_URL` | `(unset)` | Optional PostgreSQL 18 owner connection string used exclusively by npm run db:migrate Example: DATABASE_ADMIN_URL="postgresql://cf_owner:STRONG_OWNER_PASSWORD@postgres.internal:5432/cronforge" |
+| `MIGRATE_ON_START` | `true` | Automatically run advisory-locked PostgreSQL 18 migrations during server boot. Defaults to true for local/PGlite runs; set to false in HA clusters where cronforge-migrate runs first. |
 | `CRONFORGE_PG_POOL_MAX` | `20` | PostgreSQL connection pool size when DATABASE_URL is configured |
+| `POSTGRES_APP_USER` | `cf_app` | Least-privilege runtime PostgreSQL role provisioned by docker/postgres/init-roles.sh |
+| `POSTGRES_APP_PASSWORD` | `(unset)` | Password for POSTGRES_APP_USER in docker-compose.highscale.yml (never use defaults in production) |
 
 ## High-Scale Messaging & Object Storage
 

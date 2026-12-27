@@ -19,15 +19,13 @@ const DEFAULT_RETENTION_POLICY: RetentionPolicyConfig = {
   sweepIntervalMinutes: 60,
 };
 
-const PRUNE_BATCH_SIZE = 500;
-
 export class RetentionService {
   private lastReport: RetentionPruneReport | null = null;
 
   constructor(private readonly store: ControlPlaneDb) {}
 
-  public getPolicy(): RetentionPolicyConfig {
-    const raw = this.store.getSetting<Partial<RetentionPolicyConfig>>('retention', DEFAULT_RETENTION_POLICY);
+  public async getPolicy(): Promise<RetentionPolicyConfig> {
+    const raw = await this.store.getSetting<Partial<RetentionPolicyConfig>>('retention', DEFAULT_RETENTION_POLICY);
     return {
       enabled: raw.enabled !== false,
       runLogsDays: clampDays(raw.runLogsDays, DEFAULT_RETENTION_POLICY.runLogsDays, 1, 3650),
@@ -47,11 +45,11 @@ export class RetentionService {
     };
   }
 
-  public updatePolicy(
+  public async updatePolicy(
     patch: Partial<RetentionPolicyConfig>,
     actor?: { id: string; email: string; ip?: string }
-  ): RetentionPolicyConfig {
-    const current = this.getPolicy();
+  ): Promise<RetentionPolicyConfig> {
+    const current = await this.getPolicy();
     const next: RetentionPolicyConfig = {
       enabled: typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled,
       runLogsDays: clampDays(patch.runLogsDays, current.runLogsDays, 1, 3650),
@@ -59,9 +57,9 @@ export class RetentionService {
       webhookDeliveriesDays: clampDays(patch.webhookDeliveriesDays, current.webhookDeliveriesDays, 1, 3650),
       sweepIntervalMinutes: clampDays(patch.sweepIntervalMinutes, current.sweepIntervalMinutes, 5, 1440),
     };
-    this.store.setSetting('retention', next);
+    await this.store.setSetting('retention', next);
     if (actor) {
-      this.store.appendAudit({
+      await this.store.appendAudit({
         actorId: actor.id,
         actorEmail: actor.email,
         action: 'RETENTION_POLICY_UPDATED',
@@ -79,14 +77,14 @@ export class RetentionService {
   }
 
   /**
-   * Executes bounded batch pruning so high-growth tables never starve the SQLite WAL lock
-   * or cause unbounded disk growth in production.
+   * Executes transactional retention pruning across expired sessions, run logs, completed job runs,
+   * webhook deliveries, and enrollment tokens while preserving open DLQ failures.
    */
-  public runPrune(
+  public async runPrune(
     actor?: { id: string; email: string; ip?: string },
     options?: { force?: boolean }
-  ): RetentionPruneReport {
-    const policy = this.getPolicy();
+  ): Promise<RetentionPruneReport> {
+    const policy = await this.getPolicy();
     const now = new Date();
     const nowIso = now.toISOString();
 
@@ -102,71 +100,30 @@ export class RetentionService {
       };
     }
 
-    const logsCutoff = new Date(now.getTime() - policy.runLogsDays * 86_400_000).toISOString();
-    const runsCutoff = new Date(now.getTime() - policy.jobRunsDays * 86_400_000).toISOString();
-    const whCutoff = new Date(now.getTime() - policy.webhookDeliveriesDays * 86_400_000).toISOString();
-    const enrollCutoff = new Date(now.getTime() - 7 * 86_400_000).toISOString();
-
-    const prunedSessions = this.deleteInBatches(
-      `DELETE FROM sessions WHERE token_hash IN (SELECT token_hash FROM sessions WHERE expires_at < ? LIMIT ${PRUNE_BATCH_SIZE})`,
-      nowIso
-    );
-
-    const prunedRunLogs = this.deleteInBatches(
-      `DELETE FROM job_run_logs WHERE id IN (SELECT id FROM job_run_logs WHERE ts < ? LIMIT ${PRUNE_BATCH_SIZE})`,
-      logsCutoff
-    );
-
-    // Keep any run referenced by an unreplayed DLQ item so operators can always inspect/replay open failures
-    const prunedJobRuns = this.deleteInBatches(
-      `DELETE FROM job_runs
-       WHERE id IN (
-         SELECT r.id FROM job_runs r
-         WHERE r.status NOT IN ('QUEUED', 'RUNNING')
-           AND r.started_at < ?
-           AND NOT EXISTS (SELECT 1 FROM job_dlq d WHERE d.run_id = r.id AND d.replayed = 0)
-         LIMIT ${PRUNE_BATCH_SIZE}
-       )`,
-      runsCutoff
-    );
-
-    const prunedWebhookDeliveries = this.deleteInBatches(
-      `DELETE FROM webhook_deliveries
-       WHERE id IN (
-         SELECT id FROM webhook_deliveries
-         WHERE created_at < ? AND (success = 1 OR next_retry_at IS NULL)
-         LIMIT ${PRUNE_BATCH_SIZE}
-       )`,
-      whCutoff
-    );
-
-    const prunedEnrollmentTokens = this.deleteInBatches(
-      `DELETE FROM agent_enrollment_tokens
-       WHERE id IN (
-         SELECT id FROM agent_enrollment_tokens
-         WHERE (used_at IS NOT NULL AND used_at < ?) OR expires_at < ?
-         LIMIT ${PRUNE_BATCH_SIZE}
-       )`,
-      enrollCutoff,
-      enrollCutoff
-    );
+    const res = await this.store.repos.operations.pruneExpiredData({
+      now,
+      logsCutoff: new Date(now.getTime() - policy.runLogsDays * 86_400_000),
+      runsCutoff: new Date(now.getTime() - policy.jobRunsDays * 86_400_000),
+      whCutoff: new Date(now.getTime() - policy.webhookDeliveriesDays * 86_400_000),
+      enrollCutoff: new Date(now.getTime() - 7 * 86_400_000),
+    });
 
     const totalPruned =
-      prunedSessions + prunedRunLogs + prunedJobRuns + prunedWebhookDeliveries + prunedEnrollmentTokens;
+      res.prunedSessions +
+      res.prunedRunLogs +
+      res.prunedJobRuns +
+      res.prunedWebhookDeliveries +
+      res.prunedEnrollmentTokens;
 
     const report: RetentionPruneReport = {
       ranAt: nowIso,
-      prunedSessions,
-      prunedRunLogs,
-      prunedJobRuns,
-      prunedWebhookDeliveries,
-      prunedEnrollmentTokens,
+      ...res,
       totalPruned,
     };
     this.lastReport = report;
 
     if (actor || totalPruned > 0) {
-      this.store.appendAudit({
+      await this.store.appendAudit({
         actorId: actor?.id ?? 'system',
         actorEmail: actor?.email ?? 'system@cronforge.io',
         action: 'RETENTION_PRUNE_EXECUTED',
@@ -178,18 +135,6 @@ export class RetentionService {
     }
 
     return report;
-  }
-
-  private deleteInBatches(sql: string, ...params: Array<string | number>): number {
-    let total = 0;
-    const stmt = this.store.db.prepare(sql);
-    for (let batch = 0; batch < 20; batch += 1) {
-      const res = stmt.run(...params);
-      const changed = Number(res.changes ?? 0);
-      total += changed;
-      if (changed < PRUNE_BATCH_SIZE) break;
-    }
-    return total;
   }
 }
 

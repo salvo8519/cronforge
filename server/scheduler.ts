@@ -2,6 +2,7 @@ import type { ClusterLeaderCoordinator } from './clusterLeader.js';
 import { countMissedCronRuns, getNextCronRuns, type ScheduleFilterOptions } from './cron.js';
 import type { ControlPlaneDb } from './db.js';
 import type { JobExecutor } from './executor.js';
+import { logger } from './logger.js';
 import type { AuditMerkleService } from './merkleAudit.js';
 import type { RetentionService } from './retention.js';
 import type { BlackoutWindow, HolidayCalendarId, MisfirePolicy } from './types.js';
@@ -42,13 +43,16 @@ export class CronScheduler {
     private readonly merkleAudit?: AuditMerkleService
   ) {}
 
-  public start(): void {
+  public async start(): Promise<void> {
     if (this.timer) return;
-    this.leader?.start();
-    this.executor.recoverOrphanedRuns();
-    this.recomputeNextRuns();
+    if (this.leader) {
+      await this.leader.tryAcquireOrRenew();
+      this.leader.start();
+    }
+    await this.executor.recoverOrphanedRuns();
+    await this.recomputeNextRuns();
 
-    const settings = this.store.getSetting<{ enabled: boolean; pollIntervalSec: number }>('scheduler', {
+    const settings = await this.store.getSetting<{ enabled: boolean; pollIntervalSec: number }>('scheduler', {
       enabled: true,
       pollIntervalSec: 10,
     });
@@ -65,7 +69,7 @@ export class CronScheduler {
     this.maintenanceTimer.unref();
   }
 
-  public stop(): void {
+  public async stop(): Promise<void> {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -74,37 +78,26 @@ export class CronScheduler {
       clearInterval(this.maintenanceTimer);
       this.maintenanceTimer = null;
     }
-    this.leader?.stop();
+    if (this.leader) {
+      await this.leader.stop();
+    }
   }
 
-  public recomputeNextRuns(): void {
-    const jobs = this.store.db
-      .prepare(
-        `SELECT id, cron_expression, timezone, status, holiday_calendar, blackout_windows_json
-         FROM jobs`
-      )
-      .all() as Array<{
-      id: string;
-      cron_expression: string;
-      timezone: string;
-      status: string;
-      holiday_calendar?: string;
-      blackout_windows_json?: string;
-    }>;
-
-    const upd = this.store.db.prepare('UPDATE jobs SET next_run_at = ? WHERE id = ?');
+  public async recomputeNextRuns(): Promise<void> {
+    const jobs = await this.store.repos.jobs.listAllJobs();
     const now = new Date();
+
     for (const j of jobs) {
       if (j.status === 'PAUSED') {
-        upd.run(null, j.id);
+        await this.store.repos.jobs.updateJob(j.id, { nextRunAt: null });
         continue;
       }
       try {
-        const filter = parseScheduleFilter(j.holiday_calendar, j.blackout_windows_json);
-        const next = getNextCronRuns(j.cron_expression, 1, j.timezone, now, filter)[0] ?? null;
-        upd.run(next, j.id);
+        const filter = parseScheduleFilter(j.holidayCalendar, j.blackoutWindowsJson);
+        const nextIso = getNextCronRuns(j.cronExpression, 1, j.timezone, now, filter)[0] ?? null;
+        await this.store.repos.jobs.updateJob(j.id, { nextRunAt: nextIso ? new Date(nextIso) : null });
       } catch {
-        upd.run(null, j.id);
+        await this.store.repos.jobs.updateJob(j.id, { nextRunAt: null });
       }
     }
   }
@@ -123,38 +116,38 @@ export class CronScheduler {
     let prunedRows = 0;
 
     try {
-      reapedLeases = this.executor.reapExpiredRemoteLeases();
+      reapedLeases = await this.executor.reapExpiredRemoteLeases();
     } catch (err) {
-      console.error('[CronForge SRE] Lease watchdog tick failed:', err instanceof Error ? err.message : err);
+      logger.error({ err }, 'Lease watchdog tick failed');
     }
 
     if (this.webhooks) {
       try {
         retriedWebhooks = await this.webhooks.processDueRetries();
       } catch (err) {
-        console.error('[CronForge Webhooks] Retry sweep failed:', err instanceof Error ? err.message : err);
+        logger.error({ err }, 'Webhook retry sweep failed');
       }
     }
 
     if (this.retention) {
-      const policy = this.retention.getPolicy();
+      const policy = await this.retention.getPolicy();
       const intervalMs = Math.max(5, policy.sweepIntervalMinutes) * 60_000;
       if (policy.enabled && Date.now() - this.lastRetentionRunMs >= intervalMs) {
         this.lastRetentionRunMs = Date.now();
         try {
-          const report = this.retention.runPrune();
+          const report = await this.retention.runPrune();
           prunedRows = report.totalPruned;
         } catch (err) {
-          console.error('[CronForge Retention] Scheduled prune failed:', err instanceof Error ? err.message : err);
+          logger.error({ err }, 'Scheduled retention prune failed');
         }
       }
     }
 
     if (this.merkleAudit) {
       try {
-        this.merkleAudit.sealPendingBatch(500);
+        await this.merkleAudit.sealPendingBatch(500);
       } catch (err) {
-        console.error('[CronForge Audit] Merkle batch seal failed:', err instanceof Error ? err.message : err);
+        logger.error({ err }, 'Merkle audit batch seal failed');
       }
     }
 
@@ -163,23 +156,25 @@ export class CronScheduler {
 
   public async tick(nowOverride?: Date): Promise<void> {
     if (this.ticking) return;
-    if (this.leader && !this.leader.isLeader()) return;
+    if (this.leader && !this.leader.isLeader()) {
+      await this.leader.tryAcquireOrRenew();
+      if (!this.leader.isLeader()) return;
+    }
 
-    const settings = this.store.getSetting<{ enabled: boolean }>('scheduler', { enabled: true });
+    const settings = await this.store.getSetting<{ enabled: boolean }>('scheduler', { enabled: true });
     if (!settings.enabled) return;
 
     this.ticking = true;
     try {
       const now = nowOverride ?? new Date();
       const nowIso = now.toISOString();
-      // Windowed indexed claim (max 500 per tick; uses FOR UPDATE SKIP LOCKED on PostgreSQL)
-      const dueJobs = await this.store.repository.claimDueJobsWindow(nowIso, 500);
-      const updNext = this.store.db.prepare('UPDATE jobs SET next_run_at = ? WHERE id = ?');
+      // Windowed indexed claim (max 500 per tick; uses FOR UPDATE SKIP LOCKED on PostgreSQL 18)
+      const dueJobs = await this.store.repos.jobs.claimDueJobsWindow(nowIso, 500);
 
       for (const job of dueJobs) {
         const filter = parseScheduleFilter(job.holiday_calendar, job.blackout_windows_json);
-        const next = getNextCronRuns(job.cron_expression, 1, job.timezone, now, filter)[0] ?? null;
-        updNext.run(next, job.id);
+        const nextIso = getNextCronRuns(job.cron_expression, 1, job.timezone, now, filter)[0] ?? null;
+        await this.store.repos.jobs.updateJob(job.id, { nextRunAt: nextIso ? new Date(nextIso) : null });
 
         const scheduledMs = Date.parse(job.next_run_at);
         const delaySec = Number.isFinite(scheduledMs)
@@ -191,7 +186,7 @@ export class CronScheduler {
 
         if (isMisfire && misfirePolicy === 'SKIP') {
           try {
-            this.store.appendAudit({
+            await this.store.appendAudit({
               actorId: 'scheduler',
               actorEmail: 'scheduler@cronforge.io',
               action: 'SCHEDULER_MISFIRE_SKIPPED',
@@ -202,11 +197,11 @@ export class CronScheduler {
                 delaySec,
                 graceSec,
                 misfirePolicy: 'SKIP',
-                nextRunAt: next,
+                nextRunAt: nextIso,
               },
             });
-          } catch {
-            // ignore transient DB busy
+          } catch (err) {
+            logger.warn({ err, jobId: job.id }, 'Failed appending SCHEDULER_MISFIRE_SKIPPED audit entry');
           }
           continue;
         }
@@ -226,7 +221,7 @@ export class CronScheduler {
 
         if (isMisfire) {
           try {
-            this.store.appendAudit({
+            await this.store.appendAudit({
               actorId: 'scheduler',
               actorEmail: 'scheduler@cronforge.io',
               action: misfirePolicy === 'CATCH_UP' ? 'SCHEDULER_MISFIRE_CATCH_UP' : 'SCHEDULER_MISFIRE_RUN_ONCE',
@@ -240,8 +235,8 @@ export class CronScheduler {
                 replayedCount: runsToFire.length,
               },
             });
-          } catch {
-            // ignore
+          } catch (err) {
+            logger.warn({ err, jobId: job.id }, 'Failed appending scheduler misfire audit entry');
           }
         }
 
@@ -262,9 +257,9 @@ export class CronScheduler {
               break;
             }
             const message = err instanceof Error ? err.message : String(err);
-            console.error(`[CronForge Scheduler] Failed to trigger job ${job.id}: ${message}`);
+            logger.error({ err, jobId: job.id }, 'Scheduler failed to trigger job');
             try {
-              this.store.appendAudit({
+              await this.store.appendAudit({
                 actorId: 'scheduler',
                 actorEmail: 'scheduler@cronforge.io',
                 action: 'SCHEDULER_TRIGGER_ERROR',
@@ -272,8 +267,8 @@ export class CronScheduler {
                 resourceId: job.id,
                 details: { error: message },
               });
-            } catch {
-              // avoid crashing scheduler loop if DB is transiently busy
+            } catch (auditErr) {
+              logger.warn({ err: auditErr, jobId: job.id }, 'Failed appending SCHEDULER_TRIGGER_ERROR audit entry');
             }
           }
         }

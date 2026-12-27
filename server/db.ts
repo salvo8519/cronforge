@@ -1,44 +1,36 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
-import {
-  computeAuditRecordHash,
-  deriveVersionedKey,
-  encryptAes256Gcm,
-  hashPassword,
-  sha256Hex,
-} from './crypto.js';
+import { getServerConfig } from './config.js';
 import { getNextCronRuns } from './cron.js';
-import {
-  ALL_PERMISSIONS,
-  DEFAULT_SANDBOX_IMAGES,
-  type BlackoutWindow,
-  type HolidayCalendarId,
-  type MisfirePolicy,
-  type Permission,
-} from './types.js';
-import { MigrationEngine } from './migrations.js';
-import { PostgresPersistenceAdapter } from './pgAdapter.js';
-import { createDualEngineRepository, type DbRepository } from './repository.js';
-import { defaultDistributionConfig } from './version.js';
+import { deriveVersionedKey, encryptAes256Gcm, hashPassword, sha256Hex } from './crypto.js';
+import { createDatabaseHandle, type DatabaseHandle } from './db/client.js';
+import { runMigrations } from './db/migrate.js';
+import { createRepositories, type Repositories } from './db/repositories/index.js';
+import { logger } from './logger.js';
 import { buildSeedJobs, resolveSeedLocale, SEED_JOB_IDS, SEED_TEXT } from './seedCatalog.js';
+import { ALL_PERMISSIONS, DEFAULT_SANDBOX_IMAGES, type Permission } from './types.js';
+import { defaultDistributionConfig } from './version.js';
 
 export { SEED_JOB_IDS } from './seedCatalog.js';
-
-export interface DatabaseAdapter {
-  dialect: 'sqlite' | 'postgres';
-  raw: DatabaseSync;
-  pg: PostgresPersistenceAdapter;
-  close(): void;
-}
 
 export interface KmsRuntimeConfig {
   masterKey: Buffer;
   isEphemeralDevKey: boolean;
 }
 
-function resolveMasterKey(overrideHex?: string): KmsRuntimeConfig {
+export interface ControlPlaneDbOptions {
+  /** Pre-created shared DatabaseHandle (used by test harness or multi-service composition) */
+  dbHandle?: DatabaseHandle;
+  databaseUrl?: string;
+  dataDir?: string;
+  memory?: boolean;
+  masterKey?: string;
+  migrateOnStart?: boolean;
+  seed?: boolean;
+}
+
+function resolveMasterKey(overrideHex?: string, devKeyDir?: string): KmsRuntimeConfig {
   const envVal = overrideHex ?? process.env.CRONFORGE_MASTER_KEY?.trim();
   if (envVal) {
     if (/^[0-9a-fA-F]{64}$/.test(envVal)) {
@@ -48,7 +40,6 @@ function resolveMasterKey(overrideHex?: string): KmsRuntimeConfig {
     if (asB64.length === 32) {
       return { masterKey: asB64, isEphemeralDevKey: false };
     }
-    // Derive deterministic 32-byte key via SHA-256 if passphrase provided
     return { masterKey: crypto.createHash('sha256').update(envVal, 'utf8').digest(), isEphemeralDevKey: false };
   }
 
@@ -56,134 +47,93 @@ function resolveMasterKey(overrideHex?: string): KmsRuntimeConfig {
     throw new Error('FATAL: CRONFORGE_MASTER_KEY is required in production (fail-closed KMS policy).');
   }
 
-  // Non-production preview/test: in-memory ephemeral 32-byte key (never hardcoded or written to disk)
+  // Persist the auto-generated development key alongside the local PGlite directory
+  // so encrypted settings (e.g. Ed25519 keypair, Vault secrets) survive restarts.
+  if (devKeyDir) {
+    const keyFile = path.join(devKeyDir, '.dev-master-key');
+    try {
+      if (fs.existsSync(keyFile)) {
+        const stored = fs.readFileSync(keyFile, 'utf8').trim();
+        if (/^[0-9a-fA-F]{64}$/.test(stored)) {
+          return { masterKey: Buffer.from(stored, 'hex'), isEphemeralDevKey: true };
+        }
+      }
+      fs.mkdirSync(devKeyDir, { recursive: true });
+      const generated = crypto.randomBytes(32);
+      fs.writeFileSync(keyFile, generated.toString('hex'), { encoding: 'utf8', mode: 0o600 });
+      return { masterKey: generated, isEphemeralDevKey: true };
+    } catch (err) {
+      logger.warn(
+        { reason: err instanceof Error ? err.message : String(err) },
+        'Could not persist dev master key; falling back to ephemeral in-memory key'
+      );
+    }
+  }
+
   return { masterKey: crypto.randomBytes(32), isEphemeralDevKey: true };
 }
 
+/**
+ * Single-dialect PostgreSQL 18 data store facade.
+ * Uses embedded PGlite 0.5.17 (PostgreSQL 18.7) when DATABASE_URL is unset,
+ * or node-postgres against PostgreSQL 18 when DATABASE_URL is configured.
+ * All application queries execute through typed Drizzle repositories under least-privilege role cf_app.
+ */
 export class ControlPlaneDb {
-  public readonly adapter: DatabaseAdapter;
-  public readonly db: DatabaseSync;
-  public readonly pgAdapter: PostgresPersistenceAdapter;
-  public readonly migrations: MigrationEngine;
-  public readonly repository: DbRepository;
+  public readonly handle: DatabaseHandle;
+  public readonly repos: Repositories;
   public readonly kmsConfig: KmsRuntimeConfig;
-  private txDepth = 0;
+  public readonly dialect = 'postgres' as const;
+  private readonly ownsHandle: boolean;
 
-  constructor(dbPath?: string, masterKeyOverride?: string) {
-    const resolvedPath = dbPath ?? process.env.CRONFORGE_DB_PATH ?? process.env.DB_PATH ?? './data/cronforge.db';
-    if (resolvedPath !== ':memory:') {
-      const dir = path.dirname(path.resolve(resolvedPath));
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    const openSqlite = (): DatabaseSync => {
-      const conn = new DatabaseSync(resolvedPath);
-      conn.exec('PRAGMA journal_mode = WAL;');
-      conn.exec('PRAGMA foreign_keys = ON;');
-      conn.exec('PRAGMA busy_timeout = 5000;');
-      return conn;
-    };
-
-    let raw: DatabaseSync;
-    try {
-      raw = openSqlite();
-    } catch (err) {
-      const code = (err as { errcode?: number; code?: string })?.errcode;
-      const msg = err instanceof Error ? err.message : '';
-      const isMalformed = code === 11 || msg.includes('malformed') || msg.includes('not a database');
-      if (resolvedPath !== ':memory:' && isMalformed && process.env.NODE_ENV !== 'production') {
-        const abs = path.resolve(resolvedPath);
-        const quarantineSuffix = `.corrupt-${Date.now()}`;
-        for (const ext of ['', '-wal', '-shm']) {
-          const target = `${abs}${ext}`;
-          if (fs.existsSync(target)) {
-            try {
-              fs.renameSync(target, `${target}${quarantineSuffix}`);
-            } catch {
-              try {
-                fs.rmSync(target, { force: true });
-              } catch {
-                // ignore
-              }
-            }
-          }
-        }
-        console.warn(`[CronForge DB] Detected malformed dev SQLite file; quarantined and recreating clean DB at ${resolvedPath}`);
-        raw = openSqlite();
-      } else {
-        throw err;
-      }
-    }
-
-    const pgUrl = process.env.DATABASE_URL?.trim() || null;
-    this.pgAdapter = new PostgresPersistenceAdapter(pgUrl);
-    this.migrations = new MigrationEngine();
-    this.db = raw;
-    this.adapter = {
-      dialect: this.pgAdapter.isConfigured() ? 'postgres' : 'sqlite',
-      raw,
-      pg: this.pgAdapter,
-      close: () => {
-        void this.pgAdapter.close();
-        raw.close();
-      },
-    };
-    this.repository = createDualEngineRepository(raw, this.pgAdapter, this.migrations);
-    this.kmsConfig = resolveMasterKey(masterKeyOverride);
-
-    this.migrate();
-    this.seedDefaults();
+  private constructor(handle: DatabaseHandle, kmsConfig: KmsRuntimeConfig, ownsHandle: boolean) {
+    this.handle = handle;
+    this.repos = createRepositories(handle);
+    this.kmsConfig = kmsConfig;
+    this.ownsHandle = ownsHandle;
   }
 
-  /**
-   * Executes a synchronous unit of work inside an immediate write-locked SQLite transaction,
-   * automatically using SAVEPOINTs if invoked inside an outer transaction.
-   */
-  public runInImmediateTransaction<T>(fn: () => T): T {
-    if (this.txDepth > 0) {
-      const spName = `cf_sp_${this.txDepth}_${crypto.randomBytes(3).toString('hex')}`;
-      this.db.exec(`SAVEPOINT ${spName}`);
-      this.txDepth += 1;
-      try {
-        const result = fn();
-        this.txDepth -= 1;
-        this.db.exec(`RELEASE SAVEPOINT ${spName}`);
-        return result;
-      } catch (err) {
-        this.txDepth -= 1;
-        this.db.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
-        this.db.exec(`RELEASE SAVEPOINT ${spName}`);
-        throw err;
-      }
+  public static async create(options?: ControlPlaneDbOptions): Promise<ControlPlaneDb> {
+    const cfg = getServerConfig();
+    const ownsHandle = !options?.dbHandle;
+    const handle =
+      options?.dbHandle ??
+      (await createDatabaseHandle({
+        databaseUrl: options?.databaseUrl,
+        dataDir: options?.dataDir,
+        memory: options?.memory,
+      }));
+
+    const devKeyDir = !options?.memory && handle.driver === 'pglite'
+      ? (options?.dataDir ?? cfg.dataDir)
+      : undefined;
+    const kmsConfig = resolveMasterKey(options?.masterKey, devKeyDir);
+    const store = new ControlPlaneDb(handle, kmsConfig, ownsHandle);
+
+    // Always await migrations before serving traffic (fail-fast, advisory-locked)
+    const shouldMigrate =
+      options?.migrateOnStart !== undefined
+        ? options.migrateOnStart
+        : handle.driver === 'pglite' || cfg.migrateOnStart;
+
+    if (shouldMigrate) {
+      await runMigrations(handle);
     }
 
-    this.db.exec('BEGIN IMMEDIATE');
-    this.txDepth = 1;
-    try {
-      const result = fn();
-      this.txDepth = 0;
-      this.db.exec('COMMIT');
-      return result;
-    } catch (err) {
-      this.txDepth = 0;
-      try {
-        this.db.exec('ROLLBACK');
-      } catch {
-        // ignore rollback error if transaction already aborted
-      }
-      throw err;
+    if (options?.seed !== false) {
+      await store.seedDefaults();
+    }
+
+    return store;
+  }
+
+  public async close(): Promise<void> {
+    if (this.ownsHandle) {
+      await this.handle.close();
     }
   }
 
-  private migrate(): void {
-    this.migrations.applyPendingSqlite(this.db);
-    if (this.pgAdapter.isConfigured()) {
-      void this.migrations.applyPendingPostgres(this.pgAdapter).catch(() => {
-        // Non-blocking PG bootstrap on startup; probed cleanly via /api/v1/security/cluster
-      });
-    }
-  }
-
-  public appendAudit(params: {
+  public async appendAudit(params: {
     actorId: string;
     actorEmail: string;
     action: string;
@@ -191,77 +141,27 @@ export class ControlPlaneDb {
     resourceId: string;
     details?: Record<string, unknown>;
     ipAddress?: string;
-  }): { id: number; recordHash: string } {
-    return this.runInImmediateTransaction(() => {
-      const ts = new Date().toISOString();
-      const detailsJson = JSON.stringify(params.details ?? {});
-      const ipAddress = params.ipAddress ?? '127.0.0.1';
-      const last = this.db
-        .prepare('SELECT record_hash FROM audit_logs ORDER BY id DESC LIMIT 1')
-        .get() as { record_hash?: string } | undefined;
-      const prevHash = last?.record_hash ?? 'GENESIS_00000000000000000000000000000000000000000000000000000000';
-      const recordHash = computeAuditRecordHash(prevHash, {
-        ts,
-        actorId: params.actorId,
-        actorEmail: params.actorEmail,
-        action: params.action,
-        resourceType: params.resourceType,
-        resourceId: params.resourceId,
-        detailsJson,
-        ipAddress,
-      });
-      const res = this.db
-        .prepare(
-          `INSERT INTO audit_logs (ts, actor_id, actor_email, action, resource_type, resource_id, details_json, ip_address, prev_hash, record_hash)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          ts,
-          params.actorId,
-          params.actorEmail,
-          params.action,
-          params.resourceType,
-          params.resourceId,
-          detailsJson,
-          ipAddress,
-          prevHash,
-          recordHash
-        );
-      return { id: Number(res.lastInsertRowid), recordHash };
-    });
+  }): Promise<{ id: number; recordHash: string }> {
+    const row = await this.repos.security.appendAudit(params);
+    return { id: row.id, recordHash: row.recordHash };
   }
 
-  public getSetting<T>(key: string, fallback: T): T {
-    const row = this.db
-      .prepare('SELECT value_json FROM system_settings WHERE key = ?')
-      .get(key) as { value_json?: string } | undefined;
-    if (!row?.value_json) return fallback;
-    try {
-      return JSON.parse(row.value_json) as T;
-    } catch {
-      return fallback;
-    }
+  public async getSetting<T>(key: string, fallback: T): Promise<T> {
+    return this.repos.operations.getSetting<T>(key, fallback);
   }
 
-  public setSetting(key: string, value: unknown): void {
-    const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO system_settings (key, value_json, updated_at) VALUES (?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
-      )
-      .run(key, JSON.stringify(value), now);
+  public async setSetting(key: string, value: unknown): Promise<void> {
+    await this.repos.operations.setSetting(key, value);
   }
 
-  private seedDefaults(): void {
-    const now = new Date().toISOString();
+  private async seedDefaults(): Promise<void> {
+    const now = new Date();
     const seedLocale = resolveSeedLocale(process.env.CRONFORGE_SEED_LOCALE);
     const seedText = SEED_TEXT[seedLocale];
 
     // 1. Roles
-    const roleCount = (this.db.prepare('SELECT COUNT(*) as c FROM roles').get() as { c: number }).c;
-    if (roleCount === 0) {
-      const roles: Array<{ id: string; name: string; description: string; perms: Permission[] }> = [
+    if ((await this.repos.identity.countRoles()) === 0) {
+      const roleDefs: Array<{ id: string; name: string; description: string; perms: Permission[] }> = [
         {
           id: 'platform_admin',
           name: 'Platform Admin',
@@ -296,7 +196,17 @@ export class ControlPlaneDb {
           id: 'auditor',
           name: 'Security Auditor',
           description: 'Read-only access to jobs, execution logs, security posture, and cryptographic audit chain.',
-          perms: ['jobs:read', 'runs:read', 'dlq:read', 'secrets:read', 'webhooks:read', 'apikeys:read', 'users:read', 'security:read', 'audit:read'],
+          perms: [
+            'jobs:read',
+            'runs:read',
+            'dlq:read',
+            'secrets:read',
+            'webhooks:read',
+            'apikeys:read',
+            'users:read',
+            'security:read',
+            'audit:read',
+          ],
         },
         {
           id: 'api_consumer',
@@ -306,46 +216,50 @@ export class ControlPlaneDb {
         },
       ];
 
-      const stmt = this.db.prepare(
-        'INSERT INTO roles (id, name, description, permissions_json, is_system) VALUES (?, ?, ?, ?, 1)'
-      );
-      for (const r of roles) {
-        stmt.run(r.id, r.name, r.description, JSON.stringify(r.perms));
+      for (const r of roleDefs) {
+        await this.repos.identity.createRole({
+          id: r.id,
+          name: r.name,
+          description: r.description,
+          permissionsJson: JSON.stringify(r.perms),
+          isSystem: 1,
+        });
       }
     }
 
     // 2. KMS key v1
-    const kmsCount = (this.db.prepare('SELECT COUNT(*) as c FROM kms_keys').get() as { c: number }).c;
-    if (kmsCount === 0) {
+    if ((await this.repos.security.countKmsKeys()) === 0) {
       const saltHex = crypto.randomBytes(16).toString('hex');
-      this.db
-        .prepare('INSERT INTO kms_keys (version, salt_hex, status, created_at) VALUES (1, ?, ?, ?)')
-        .run(saltHex, 'ACTIVE', now);
+      await this.repos.security.insertInitialKmsKey(1, saltHex, now);
     }
 
-    // 3. Seed Users (passwords set dynamically from env or non-prod demo passwords, never plaintext)
-    const userCount = (this.db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
-    if (userCount === 0) {
+    // 3. Seed Users (passwords set dynamically from env or non-prod random secret, never hardcoded)
+    if ((await this.repos.identity.countUsers()) === 0) {
       const initialAdminPwd = process.env.CRONFORGE_INITIAL_ADMIN_PASSWORD || crypto.randomBytes(16).toString('base64url');
-      const users = [
+      const seedUsers = [
         { id: 'usr_admin', email: 'admin@cronforge.io', fullName: 'Elena Rossi', roleId: 'platform_admin', pwd: initialAdminPwd },
         { id: 'usr_operator', email: 'operator@cronforge.io', fullName: 'Marco Bianchi', roleId: 'job_operator', pwd: crypto.randomBytes(16).toString('base64url') },
         { id: 'usr_auditor', email: 'auditor@cronforge.io', fullName: 'Giulia Conti', roleId: 'auditor', pwd: crypto.randomBytes(16).toString('base64url') },
       ];
-      const stmt = this.db.prepare(
-        'INSERT INTO users (id, email, full_name, password_hash, role_id, active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)'
-      );
-      for (const u of users) {
-        stmt.run(u.id, u.email, u.fullName, hashPassword(u.pwd), u.roleId, now);
+      for (const u of seedUsers) {
+        await this.repos.identity.createUser({
+          id: u.id,
+          email: u.email,
+          fullName: u.fullName,
+          passwordHash: hashPassword(u.pwd),
+          roleId: u.roleId,
+          active: 1,
+          createdAt: now,
+        });
       }
     }
 
     // 4. Default System Settings
-    if (!this.db.prepare('SELECT 1 FROM system_settings WHERE key = ?').get('scheduler')) {
-      this.setSetting('scheduler', { enabled: true, pollIntervalSec: 10 });
+    if (!(await this.repos.operations.hasSetting('scheduler'))) {
+      await this.setSetting('scheduler', { enabled: true, pollIntervalSec: 10 });
     }
-    if (!this.db.prepare('SELECT 1 FROM system_settings WHERE key = ?').get('oidc')) {
-      this.setSetting('oidc', {
+    if (!(await this.repos.operations.hasSetting('oidc'))) {
+      await this.setSetting('oidc', {
         enabled: false,
         issuerUrl: 'https://idp.enterprise.example/realms/platform',
         clientId: 'cronforge-control-plane',
@@ -354,8 +268,8 @@ export class ControlPlaneDb {
         roleClaim: 'groups',
       });
     }
-    if (!this.db.prepare('SELECT 1 FROM system_settings WHERE key = ?').get('worker_queue')) {
-      this.setSetting('worker_queue', {
+    if (!(await this.repos.operations.hasSetting('worker_queue'))) {
+      await this.setSetting('worker_queue', {
         mode: process.env.EXECUTION_BACKEND === 'rust' ? 'rust-runner' : 'local-node',
         agentTransport: 'auto',
         natsEnabled: false,
@@ -364,8 +278,8 @@ export class ControlPlaneDb {
         maxConcurrentJobs: 8,
       });
     }
-    if (!this.db.prepare('SELECT 1 FROM system_settings WHERE key = ?').get('sandbox_policy')) {
-      this.setSetting('sandbox_policy', {
+    if (!(await this.repos.operations.hasSetting('sandbox_policy'))) {
+      await this.setSetting('sandbox_policy', {
         defaultIsolation: 'local',
         defaultImages: { ...DEFAULT_SANDBOX_IMAGES },
         defaultMemoryMb: 256,
@@ -374,176 +288,198 @@ export class ControlPlaneDb {
         allowFallbackToLocal: true,
       });
     }
-    if (!this.db.prepare('SELECT 1 FROM system_settings WHERE key = ?').get('distribution')) {
-      this.setSetting('distribution', defaultDistributionConfig());
+    if (!(await this.repos.operations.hasSetting('distribution'))) {
+      await this.setSetting('distribution', defaultDistributionConfig());
     }
 
-    // Seed one safe allowlisted export folder for immediate preview/sandbox testing
-    const mountCount = (this.db.prepare('SELECT COUNT(*) as c FROM allowed_mounts').get() as { c: number }).c;
-    if (mountCount === 0) {
+    // Allowlisted export staging mount
+    if ((await this.repos.security.countAllowedMounts()) === 0) {
       try {
         fs.mkdirSync('/tmp/cronforge-exports', { recursive: true, mode: 0o755 });
-      } catch {
-        // ignore if restricted
+      } catch (err) {
+        logger.debug({ err }, 'Could not pre-create /tmp/cronforge-exports directory');
       }
-      this.db
-        .prepare(
-          `INSERT INTO allowed_mounts (id, name, host_path, container_path, access_mode, description, enabled, created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 1, 'admin@cronforge.io', ?)`
-        )
-        .run(
-          'mnt_demo_exports',
-          'Workspace Export Staging',
-          '/tmp/cronforge-exports',
-          '/mnt/exports',
-          'rw',
-          seedText.mountDescription,
-          now
-        );
+      await this.repos.security.createAllowedMount({
+        id: 'mnt_demo_exports',
+        name: 'Workspace Export Staging',
+        hostPath: '/tmp/cronforge-exports',
+        containerPath: '/mnt/exports',
+        accessMode: 'rw',
+        description: seedText.mountDescription,
+        enabled: 1,
+        createdBy: 'admin@cronforge.io',
+        createdAt: now,
+      });
     }
 
-    // 5. Seed cross-industry business automation library (UUID v4 IDs, covering ~80% of common corporate automations)
-    const jobCount = (this.db.prepare('SELECT COUNT(*) as c FROM jobs').get() as { c: number }).c;
-    if (jobCount === 0) {
+    // 5. Seed cross-industry business automation library
+    if ((await this.repos.jobs.countJobs()) === 0) {
       const seedJobs = buildSeedJobs(seedLocale);
-
-      const insertJob = this.db.prepare(`
-        INSERT INTO jobs (
-          id, name, slug, description, tags_json, runtime, status, cron_expression, timezone,
-          working_dir, timeout_seconds, max_retries, retry_backoff_sec, concurrency_policy,
-          misfire_policy, misfire_grace_sec, holiday_calendar, blackout_windows_json,
-          expected_exit_code, secret_keys_json, allowed_mount_ids_json, current_version, script_body, next_run_at,
-          last_run_at, last_run_status, avg_duration_ms, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
-      `);
-
-      const insertVer = this.db.prepare(`
-        INSERT INTO job_versions (id, job_id, version, script_body, script_sha256, change_note, created_by, created_at)
-        VALUES (?, ?, 1, ?, ?, ?, 'admin@cronforge.io', ?)
-      `);
-
       for (const j of seedJobs) {
-        const nextRun =
+        const nextRunIso =
           j.status === 'ACTIVE'
-            ? (getNextCronRuns(j.cronExpression, 1, j.timezone, new Date(), {
+            ? (getNextCronRuns(j.cronExpression, 1, j.timezone, now, {
                 holidayCalendar: j.holidayCalendar,
                 blackoutWindows: j.blackoutWindows,
               })[0] ?? null)
             : null;
-        insertJob.run(
-          j.id,
-          j.name,
-          j.slug,
-          j.description,
-          JSON.stringify(j.tags),
-          j.runtime,
-          j.status,
-          j.cronExpression,
-          j.timezone,
-          j.timeoutSeconds,
-          j.maxRetries,
-          j.retryBackoffSec,
-          j.concurrencyPolicy,
-          j.misfirePolicy,
-          j.misfireGraceSec,
-          j.holidayCalendar,
-          JSON.stringify(j.blackoutWindows),
-          j.expectedExitCode,
-          JSON.stringify(j.secretKeys),
-          JSON.stringify(j.allowedMountIds ?? []),
-          j.scriptBody,
-          nextRun,
-          null,
-          null,
-          0,
-          now,
-          now
-        );
-        insertVer.run(
-          `ver_${j.id}_1`,
-          j.id,
-          j.scriptBody,
-          sha256Hex(j.scriptBody),
-          seedText.initialVersionNote,
-          now
-        );
+
+        await this.repos.jobs.createJob({
+          id: j.id,
+          name: j.name,
+          slug: j.slug,
+          description: j.description,
+          tagsJson: JSON.stringify(j.tags),
+          runtime: j.runtime,
+          status: j.status,
+          cronExpression: j.cronExpression,
+          timezone: j.timezone,
+          workingDir: null,
+          timeoutSeconds: j.timeoutSeconds,
+          maxRetries: j.maxRetries,
+          retryBackoffSec: j.retryBackoffSec,
+          concurrencyPolicy: j.concurrencyPolicy,
+          misfirePolicy: j.misfirePolicy,
+          misfireGraceSec: j.misfireGraceSec,
+          holidayCalendar: j.holidayCalendar,
+          blackoutWindowsJson: JSON.stringify(j.blackoutWindows),
+          expectedExitCode: j.expectedExitCode,
+          secretKeysJson: JSON.stringify(j.secretKeys),
+          allowedMountIdsJson: JSON.stringify(j.allowedMountIds ?? []),
+          currentVersion: 1,
+          scriptBody: j.scriptBody,
+          nextRunAt: nextRunIso ? new Date(nextRunIso) : null,
+          lastRunAt: null,
+          lastRunStatus: null,
+          avgDurationMs: 0,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        await this.repos.jobs.insertJobVersion({
+          id: `ver_${j.id}_1`,
+          jobId: j.id,
+          version: 1,
+          scriptBody: j.scriptBody,
+          scriptSha256: sha256Hex(j.scriptBody),
+          changeNote: seedText.initialVersionNote,
+          createdBy: 'admin@cronforge.io',
+          createdAt: now,
+        });
       }
 
-      // Seed one historical successful run and one failed DLQ run so Dashboard, Runs & Failure Queue are immediately informative
+      // Seed one historical successful run and one failed DLQ run
       const runOkId = 'run_seed_health_01';
-      const runOkStart = new Date(Date.now() - 12 * 60_000).toISOString();
-      const runOkEnd = new Date(Date.now() - 12 * 60_000 + 184).toISOString();
-      this.db
-        .prepare(
-          `INSERT INTO job_runs (id, job_id, version, trigger, status, dry_run, exit_code, duration_ms, worker, pid, attempt, max_attempts, error_message, env_overrides_json, started_at, finished_at)
-           VALUES (?, ?, 1, 'CRON', 'SUCCESS', 0, 0, 184, 'local-node-worker', NULL, 1, 2, NULL, '{}', ?, ?)`
-        )
-        .run(runOkId, SEED_JOB_IDS.healthCheck, runOkStart, runOkEnd);
-      this.db
-        .prepare('UPDATE jobs SET last_run_at = ?, last_run_status = ?, avg_duration_ms = 184 WHERE id = ?')
-        .run(runOkEnd, 'SUCCESS', SEED_JOB_IDS.healthCheck);
-      this.db
-        .prepare('INSERT INTO job_run_logs (run_id, ts, stream, line) VALUES (?, ?, ?, ?)')
-        .run(runOkId, runOkStart, 'stdout', seedText.seedRuns.monitorStart);
-      this.db
-        .prepare('INSERT INTO job_run_logs (run_id, ts, stream, line) VALUES (?, ?, ?, ?)')
-        .run(runOkId, runOkEnd, 'stdout', seedText.seedRuns.monitorDone);
+      const runOkStart = new Date(Date.now() - 12 * 60_000);
+      const runOkEnd = new Date(runOkStart.getTime() + 184);
+      await this.repos.jobs.createRun({
+        id: runOkId,
+        jobId: SEED_JOB_IDS.healthCheck,
+        version: 1,
+        trigger: 'CRON',
+        status: 'SUCCESS',
+        dryRun: 0,
+        exitCode: 0,
+        durationMs: 184,
+        worker: 'local-node-worker',
+        pid: null,
+        attempt: 1,
+        maxAttempts: 2,
+        errorMessage: null,
+        envOverridesJson: '{}',
+        startedAt: runOkStart,
+        finishedAt: runOkEnd,
+      });
+      await this.repos.jobs.updateJob(SEED_JOB_IDS.healthCheck, {
+        lastRunAt: runOkEnd,
+        lastRunStatus: 'SUCCESS',
+        avgDurationMs: 184,
+      });
+      await this.repos.jobs.batchInsertLogLines([
+        { runId: runOkId, ts: runOkStart.toISOString(), stream: 'stdout', line: seedText.seedRuns.monitorStart },
+        { runId: runOkId, ts: runOkEnd.toISOString(), stream: 'stdout', line: seedText.seedRuns.monitorDone },
+      ]);
 
       const runFailId = 'run_seed_dlq_01';
-      const runFailStart = new Date(Date.now() - 35 * 60_000).toISOString();
-      const runFailEnd = new Date(Date.now() - 35 * 60_000 + 96).toISOString();
-      this.db
-        .prepare(
-          `INSERT INTO job_runs (id, job_id, version, trigger, status, dry_run, exit_code, duration_ms, worker, pid, attempt, max_attempts, error_message, env_overrides_json, started_at, finished_at)
-           VALUES (?, ?, 1, 'CRON', 'FAILED', 0, 1, 96, 'local-node-worker', NULL, 1, 2, ?, '{}', ?, ?)`
-        )
-        .run(runFailId, SEED_JOB_IDS.apiSync, seedText.seedRuns.apiSyncFailure, runFailStart, runFailEnd);
-      this.db
-        .prepare('UPDATE jobs SET last_run_at = ?, last_run_status = ?, avg_duration_ms = 96 WHERE id = ?')
-        .run(runFailEnd, 'FAILED', SEED_JOB_IDS.apiSync);
-      this.db
-        .prepare('INSERT INTO job_run_logs (run_id, ts, stream, line) VALUES (?, ?, ?, ?)')
-        .run(runFailId, runFailStart, 'stderr', `[API Sync] ${seedText.seedRuns.apiSyncFailure}.`);
-      this.db
-        .prepare(
-          `INSERT INTO job_dlq (id, run_id, job_id, exit_code, error_code, error_summary, env_overrides_json, replayed, created_at)
-           VALUES ('dlq_seed_01', ?, ?, 1, 'HTTP_503', ?, '{}', 0, ?)`
-        )
-        .run(runFailId, SEED_JOB_IDS.apiSync, seedText.seedRuns.apiSyncFailure, runFailEnd);
+      const runFailStart = new Date(Date.now() - 35 * 60_000);
+      const runFailEnd = new Date(runFailStart.getTime() + 96);
+      await this.repos.jobs.createRun({
+        id: runFailId,
+        jobId: SEED_JOB_IDS.apiSync,
+        version: 1,
+        trigger: 'CRON',
+        status: 'FAILED',
+        dryRun: 0,
+        exitCode: 1,
+        durationMs: 96,
+        worker: 'local-node-worker',
+        pid: null,
+        attempt: 1,
+        maxAttempts: 2,
+        errorMessage: seedText.seedRuns.apiSyncFailure,
+        envOverridesJson: '{}',
+        startedAt: runFailStart,
+        finishedAt: runFailEnd,
+      });
+      await this.repos.jobs.updateJob(SEED_JOB_IDS.apiSync, {
+        lastRunAt: runFailEnd,
+        lastRunStatus: 'FAILED',
+        avgDurationMs: 96,
+      });
+      await this.repos.jobs.batchInsertLogLines([
+        {
+          runId: runFailId,
+          ts: runFailStart.toISOString(),
+          stream: 'stderr',
+          line: `[API Sync] ${seedText.seedRuns.apiSyncFailure}.`,
+        },
+      ]);
+      await this.repos.jobs.insertDlq({
+        id: 'dlq_seed_01',
+        runId: runFailId,
+        jobId: SEED_JOB_IDS.apiSync,
+        exitCode: 1,
+        errorCode: 'HTTP_503',
+        errorSummary: seedText.seedRuns.apiSyncFailure,
+        envOverridesJson: '{}',
+        replayed: 0,
+        createdAt: runFailEnd,
+      });
     }
 
-    // 6. Seed Vault Secrets (encrypted with active KMS key v1; refresh if dev ephemeral key changed)
-    const activeKms = this.db
-      .prepare('SELECT version, salt_hex FROM kms_keys WHERE status = ? ORDER BY version DESC LIMIT 1')
-      .get('ACTIVE') as { version: number; salt_hex: string };
-
-    const secretCount = (this.db.prepare('SELECT COUNT(*) as c FROM secrets_vault').get() as { c: number }).c;
-    if (secretCount === 0 && activeKms) {
-      const key = deriveVersionedKey(this.kmsConfig.masterKey, activeKms.version, activeKms.salt_hex);
+    // 6. Seed Vault Secrets
+    const activeKms = await this.repos.security.getActiveKmsKey();
+    if ((await this.repos.security.countSecrets()) === 0 && activeKms) {
+      const key = deriveVersionedKey(this.kmsConfig.masterKey, activeKms.version, activeKms.saltHex);
       const seedSecrets = [
         { id: 'sec_app_env', keyName: 'APP_ENV', scope: 'global', jobId: null, description: 'Target runtime environment identifier', value: 'production-eu-west' },
         { id: 'sec_monitor_token', keyName: 'MONITOR_API_SECRET', scope: 'global', jobId: null, description: 'Redacted monitoring token for health checks', value: 'cf_mon_demo_9f8a7b6c5d4e' },
         { id: 'sec_bucket_token', keyName: 'BACKUP_BUCKET_TOKEN', scope: 'global', jobId: null, description: 'Object storage token for nightly snapshots', value: 'cf_bkt_demo_1a2b3c4d5e6f' },
       ];
-      const stmt = this.db.prepare(
-        `INSERT INTO secrets_vault (id, key_name, scope, job_id, description, ciphertext, kms_key_version, created_by, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'admin@cronforge.io', ?)`
-      );
       for (const s of seedSecrets) {
-        stmt.run(s.id, s.keyName, s.scope, s.jobId, s.description, encryptAes256Gcm(s.value, key, activeKms.version), activeKms.version, now);
+        await this.repos.security.upsertSecret({
+          id: s.id,
+          keyName: s.keyName,
+          scope: s.scope,
+          jobId: s.jobId,
+          description: s.description,
+          ciphertext: encryptAes256Gcm(s.value, key, activeKms.version),
+          kmsKeyVersion: activeKms.version,
+          createdBy: 'admin@cronforge.io',
+          updatedAt: now,
+        });
       }
     }
 
     // 7. Seed initial Audit entry
-    const auditCount = (this.db.prepare('SELECT COUNT(*) as c FROM audit_logs').get() as { c: number }).c;
-    if (auditCount === 0) {
-      this.appendAudit({
+    if ((await this.repos.security.countAuditLogs()) === 0) {
+      await this.appendAudit({
         actorId: 'system',
         actorEmail: 'system@cronforge.io',
         action: 'SYSTEM_BOOTSTRAP',
         resourceType: 'control_plane',
         resourceId: 'cronforge',
-        details: { dialect: 'sqlite-wal', kmsVersion: activeKms?.version ?? 1 },
+        details: { dialect: 'postgres', driver: this.handle.driver, kmsVersion: activeKms?.version ?? 1 },
       });
     }
   }

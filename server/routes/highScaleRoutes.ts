@@ -4,7 +4,7 @@ import type { JobExecutor } from '../executor.js';
 import type { GarageStorageService } from '../garageStorage.js';
 import type { JetStreamMeshService } from '../jetstream.js';
 import type { RunLogBatcher } from '../logBatcher.js';
-import { garageStorageConfigSchema, validateWithZod, routeParam } from '../validation.js';
+import { garageStorageConfigSchema, routeParam, validateWithZod } from '../validation.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
 
 export function registerHighScaleRoutes(
@@ -30,7 +30,7 @@ export function registerHighScaleRoutes(
     });
   });
 
-  app.put('/api/v1/security/garage', h.authenticate, h.requirePermission('security:write'), (req, res) => {
+  app.put('/api/v1/security/garage', h.authenticate, h.requirePermission('security:write'), async (req, res) => {
     const parsed = validateWithZod(garageStorageConfigSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
@@ -38,8 +38,8 @@ export function registerHighScaleRoutes(
     }
 
     try {
-      const updated = garage.updateConfig(parsed.data);
-      store.appendAudit({
+      const updated = await garage.updateConfig(parsed.data);
+      await store.appendAudit({
         actorId: req.actor!.id,
         actorEmail: req.actor!.email,
         action: 'GARAGE_STORAGE_CONFIG_UPDATED',
@@ -105,7 +105,7 @@ export function registerHighScaleRoutes(
   // ==================== FULL RUN LOG DOWNLOAD (GARAGE S3 OR DB) ====================
   app.get('/api/v1/runs/:runId/logs/download', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
     try {
-      const run = executor.getRunById(routeParam(req, 'runId'));
+      const run = await executor.getRunById(routeParam(req, 'runId'));
       if (!run) {
         h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
         return;
@@ -124,14 +124,12 @@ export function registerHighScaleRoutes(
       }
 
       if (lines.length === 0) {
-        const dbRows = store.db
-          .prepare('SELECT ts, stream, line FROM job_run_logs WHERE run_id = ? ORDER BY id ASC')
-          .all(run.id) as Array<{ ts: string; stream: string; line: string }>;
-        lines = dbRows;
+        const dbRows = await store.repos.jobs.listRunLogs(run.id);
+        lines = dbRows.map((r) => ({ ts: r.ts, stream: r.stream, line: r.line }));
       }
 
       const safeFileName = run.id.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const body = lines.map((l) => `[${l.ts}] [${l.stream.toUpperCase()}] ${l.line}`).join('\n') + '\n';
+      const body = `${lines.map((l) => `[${l.ts}] [${l.stream.toUpperCase()}] ${l.line}`).join('\n')}\n`;
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="cronforge-${safeFileName}.log"`);
       res.status(200).send(body);

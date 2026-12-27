@@ -1,9 +1,11 @@
 mod contract;
+mod error;
 mod redactor;
 mod sandbox;
 
 use clap::Parser;
 use contract::{JobSpec, RunStatus};
+use error::RunnerError;
 use std::fs;
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex};
@@ -16,42 +18,57 @@ struct Cli {
     job_file: Option<String>,
 }
 
-fn read_job_input(cli: &Cli) -> Result<String, String> {
+fn read_job_input(cli: &Cli) -> Result<String, RunnerError> {
     if let Some(path) = &cli.job_file {
-        fs::read_to_string(path).map_err(|e| format!("Failed to read job file '{}': {}", path, e))
+        fs::read_to_string(path).map_err(|source| RunnerError::ReadInput {
+            source,
+            path: Some(path.clone()),
+        })
     } else {
         let mut buf = String::new();
         io::stdin()
             .read_to_string(&mut buf)
-            .map_err(|e| format!("Failed to read job JSON from stdin: {}", e))?;
+            .map_err(|source| RunnerError::ReadInput { source, path: None })?;
         Ok(buf)
     }
+}
+
+fn parse_job_spec(raw: &str) -> Result<JobSpec, RunnerError> {
+    serde_json::from_str(raw).map_err(RunnerError::InvalidJobSpec)
+}
+
+fn emit_system_error(err: &RunnerError) {
+    let escaped = err.to_string().replace('\\', "\\\\").replace('"', "\\\"");
+    eprintln!("{{\"stream\":\"system\",\"line\":\"{}\"}}", escaped);
 }
 
 fn main() {
     let cli = Cli::parse();
     let raw = match read_job_input(&cli) {
         Ok(r) => r,
-        Err(e) => {
-            eprintln!("{{\"stream\":\"system\",\"line\":\"{}\"}}", e.replace('"', "\\\""));
+        Err(err) => {
+            emit_system_error(&err);
             std::process::exit(1);
         }
     };
 
-    let spec: JobSpec = match serde_json::from_str(&raw) {
+    let spec = match parse_job_spec(&raw) {
         Ok(s) => s,
-        Err(e) => {
-            eprintln!(
-                "{{\"stream\":\"system\",\"line\":\"Invalid JobSpec JSON: {}\"}}",
-                e.to_string().replace('"', "\\\"")
-            );
+        Err(err) => {
+            emit_system_error(&err);
             std::process::exit(1);
         }
     };
 
     let stderr_sink = Arc::new(Mutex::new(io::stderr()));
     let report = sandbox::execute_job(&spec, stderr_sink);
-    let json = serde_json::to_string(&report).expect("ExecutionReport serialization must succeed");
+    let json = match serde_json::to_string(&report).map_err(RunnerError::Serialization) {
+        Ok(s) => s,
+        Err(err) => {
+            emit_system_error(&err);
+            std::process::exit(1);
+        }
+    };
     println!("{}", json);
 
     if report.status == RunStatus::Success {

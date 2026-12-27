@@ -7,18 +7,18 @@ import { type JobExecutor, mapAllowedMountRow } from '../executor.js';
 import type { KmsService } from '../kms.js';
 import { validateAllowedMountPaths, validateContainerImageName } from '../security.js';
 import type { TelemetryService } from '../telemetry.js';
-import { DEFAULT_SANDBOX_IMAGES, type AgentTransportStrategy } from '../types.js';
-import { CRONFORGE_RELEASE_TAG, defaultDistributionConfig } from '../version.js';
+import { type AgentTransportStrategy, DEFAULT_SANDBOX_IMAGES } from '../types.js';
 import {
   allowedMountCreateSchema,
   allowedMountPatchSchema,
   distributionConfigSchema,
   oidcConfigSchema,
+  routeParam,
   sandboxPolicySchema,
   validateWithZod,
   workerQueueConfigSchema,
-  routeParam,
 } from '../validation.js';
+import { CRONFORGE_RELEASE_TAG, defaultDistributionConfig } from '../version.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
 
 export function registerSecurityAdminRoutes(
@@ -35,12 +35,26 @@ export function registerSecurityAdminRoutes(
 ): void {
   const { store, executor, agentTransport, telemetry, kms, backups } = deps;
 
-  app.get('/api/v1/security/overview', h.authenticate, h.requirePermission('security:read'), (req, res) => {
-    const mountRows = store.db.prepare('SELECT * FROM allowed_mounts ORDER BY created_at DESC').all() as Array<Record<string, unknown>>;
-    h.sendOk(req, res, {
-      oidc: store.getSetting('oidc', {}),
-      workerQueue: agentTransport.getWorkerConfig(),
-      sandboxPolicy: store.getSetting('sandbox_policy', {
+  app.get('/api/v1/security/overview', h.authenticate, h.requirePermission('security:read'), async (req, res) => {
+    const [
+      mountRows,
+      oidc,
+      workerQueue,
+      sandboxPolicy,
+      agents,
+      enrollmentTokens,
+      agentTransportStatus,
+      agentSigningKey,
+      agentMtlsPolicy,
+      migrations,
+      kmsKeys,
+      backupsList,
+      distribution,
+    ] = await Promise.all([
+      store.repos.security.listAllowedMounts(),
+      store.getSetting('oidc', {}),
+      agentTransport.getWorkerConfig(),
+      store.getSetting('sandbox_policy', {
         defaultIsolation: 'local',
         defaultImages: { ...DEFAULT_SANDBOX_IMAGES },
         defaultMemoryMb: 256,
@@ -48,31 +62,42 @@ export function registerSecurityAdminRoutes(
         defaultNetworkMode: 'none',
         allowFallbackToLocal: true,
       }),
+      agentTransport.listAgents(),
+      agentTransport.listEnrollmentTokens(),
+      agentTransport.getStatus(),
+      agentTransport.ed25519.getPublicKeyInfo(),
+      agentTransport.getMtlsPolicy(),
+      store.repos.operations.getMigrationStatus(),
+      kms.listKeys(),
+      backups.listBackups(),
+      store.getSetting('distribution', defaultDistributionConfig()),
+    ]);
+
+    h.sendOk(req, res, {
+      oidc,
+      workerQueue,
+      sandboxPolicy,
       containerRuntime: executor.detectContainerRuntime(true),
       allowedMounts: mountRows.map(mapAllowedMountRow),
-      agents: agentTransport.listAgents(),
-      enrollmentTokens: agentTransport.listEnrollmentTokens(),
-      agentTransportStatus: agentTransport.getStatus(),
-      agentSigningKey: agentTransport.ed25519.getPublicKeyInfo(),
-      agentMtlsPolicy: agentTransport.getMtlsPolicy(),
+      agents,
+      enrollmentTokens,
+      agentTransportStatus,
+      agentSigningKey,
+      agentMtlsPolicy,
       telemetry: telemetry.getConfig(),
-      migrations: store.migrations.getStatus(store.db, store.adapter.dialect),
-      kmsKeys: kms.listKeys(),
-      backups: backups.listBackups(),
+      migrations,
+      kmsKeys,
+      backups: backupsList,
       kmsMode: store.kmsConfig.isEphemeralDevKey ? 'ephemeral-dev' : 'env-master-key',
-      distribution: store.getSetting('distribution', defaultDistributionConfig()),
+      distribution,
     });
   });
 
-  app.get('/api/v1/security/distribution', h.authenticate, h.requirePermission('security:read'), (req, res) => {
-    h.sendOk(
-      req,
-      res,
-      store.getSetting('distribution', defaultDistributionConfig())
-    );
+  app.get('/api/v1/security/distribution', h.authenticate, h.requirePermission('security:read'), async (req, res) => {
+    h.sendOk(req, res, await store.getSetting('distribution', defaultDistributionConfig()));
   });
 
-  app.put('/api/v1/security/distribution', h.authenticate, h.requirePermission('security:write'), (req, res) => {
+  app.put('/api/v1/security/distribution', h.authenticate, h.requirePermission('security:write'), async (req, res) => {
     const parsed = validateWithZod(distributionConfigSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
@@ -88,8 +113,8 @@ export function registerSecurityAdminRoutes(
       defaultControlPlanePort: parsed.data.defaultControlPlanePort,
       defaultInstallMode: parsed.data.defaultInstallMode,
     };
-    store.setSetting('distribution', cfg);
-    store.appendAudit({
+    await store.setSetting('distribution', cfg);
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'DISTRIBUTION_CONFIG_UPDATED',
@@ -101,15 +126,15 @@ export function registerSecurityAdminRoutes(
     h.sendOk(req, res, cfg);
   });
 
-  app.put('/api/v1/security/oidc', h.authenticate, h.requirePermission('security:write'), (req, res) => {
+  app.put('/api/v1/security/oidc', h.authenticate, h.requirePermission('security:write'), async (req, res) => {
     const parsed = validateWithZod(oidcConfigSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
     const cfg = parsed.data;
-    store.setSetting('oidc', cfg);
-    store.appendAudit({
+    await store.setSetting('oidc', cfg);
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'OIDC_CONFIG_UPDATED',
@@ -121,7 +146,7 @@ export function registerSecurityAdminRoutes(
     h.sendOk(req, res, cfg);
   });
 
-  app.put('/api/v1/security/worker-queue', h.authenticate, h.requirePermission('security:write'), (req, res) => {
+  app.put('/api/v1/security/worker-queue', h.authenticate, h.requirePermission('security:write'), async (req, res) => {
     const parsed = validateWithZod(workerQueueConfigSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
@@ -131,8 +156,8 @@ export function registerSecurityAdminRoutes(
       ...parsed.data,
       agentTransport: parsed.data.agentTransport as AgentTransportStrategy,
     };
-    store.setSetting('worker_queue', cfg);
-    store.appendAudit({
+    await store.setSetting('worker_queue', cfg);
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'WORKER_QUEUE_UPDATED',
@@ -141,19 +166,19 @@ export function registerSecurityAdminRoutes(
       details: cfg,
       ipAddress: req.ip,
     });
-    h.sendOk(req, res, { config: cfg, transportStatus: agentTransport.getStatus() });
+    h.sendOk(req, res, { config: cfg, transportStatus: await agentTransport.getStatus() });
   });
 
   app.post('/api/v1/security/transport/probe', h.authenticate, h.requirePermission('security:read'), async (req, res) => {
     const overrideUrl = req.body?.natsUrl ? String(req.body.natsUrl) : undefined;
-    const probe = await agentTransport.probeNatsConnection(overrideUrl);
-    h.sendOk(req, res, {
-      probe,
-      transportStatus: agentTransport.getStatus(),
-    });
+    const [probe, transportStatus] = await Promise.all([
+      agentTransport.probeNatsConnection(overrideUrl),
+      agentTransport.getStatus(),
+    ]);
+    h.sendOk(req, res, { probe, transportStatus });
   });
 
-  app.put('/api/v1/security/sandbox-policy', h.authenticate, h.requirePermission('security:write'), (req, res) => {
+  app.put('/api/v1/security/sandbox-policy', h.authenticate, h.requirePermission('security:write'), async (req, res) => {
     const parsed = validateWithZod(sandboxPolicySchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
@@ -173,8 +198,8 @@ export function registerSecurityAdminRoutes(
         defaultNetworkMode: body.defaultNetworkMode,
         allowFallbackToLocal: body.allowFallbackToLocal,
       };
-      store.setSetting('sandbox_policy', policy);
-      store.appendAudit({
+      await store.setSetting('sandbox_policy', policy);
+      await store.appendAudit({
         actorId: req.actor!.id,
         actorEmail: req.actor!.email,
         action: 'SANDBOX_POLICY_UPDATED',
@@ -190,12 +215,12 @@ export function registerSecurityAdminRoutes(
   });
 
   // Allowlisted Host Mounts CRUD
-  app.get('/api/v1/security/mounts', h.authenticate, h.requirePermission('jobs:read'), (req, res) => {
-    const rows = store.db.prepare('SELECT * FROM allowed_mounts ORDER BY created_at DESC').all() as Array<Record<string, unknown>>;
+  app.get('/api/v1/security/mounts', h.authenticate, h.requirePermission('jobs:read'), async (req, res) => {
+    const rows = await store.repos.security.listAllowedMounts();
     h.sendOk(req, res, rows.map(mapAllowedMountRow));
   });
 
-  app.post('/api/v1/security/mounts', h.authenticate, h.requirePermission('security:write'), (req, res) => {
+  app.post('/api/v1/security/mounts', h.authenticate, h.requirePermission('security:write'), async (req, res) => {
     const parsed = validateWithZod(allowedMountCreateSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
@@ -213,15 +238,20 @@ export function registerSecurityAdminRoutes(
     }
 
     const id = `mnt_${crypto.randomBytes(6).toString('hex')}`;
-    const now = new Date().toISOString();
-    store.db
-      .prepare(
-        `INSERT INTO allowed_mounts (id, name, host_path, container_path, access_mode, description, enabled, created_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
-      )
-      .run(id, name, validated.hostPath, validated.containerPath, accessMode, description, req.actor!.email, now);
+    const now = new Date();
+    await store.repos.security.createAllowedMount({
+      id,
+      name,
+      hostPath: validated.hostPath,
+      containerPath: validated.containerPath,
+      accessMode,
+      description,
+      enabled: 1,
+      createdBy: req.actor!.email,
+      createdAt: now,
+    });
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'ALLOWED_MOUNT_CREATED',
@@ -231,76 +261,74 @@ export function registerSecurityAdminRoutes(
       ipAddress: req.ip,
     });
 
-    const created = store.db.prepare('SELECT * FROM allowed_mounts WHERE id = ?').get(id) as Record<string, unknown>;
-    h.sendOk(req, res, mapAllowedMountRow(created), undefined, 201);
+    const created = await store.repos.security.getAllowedMountById(id);
+    h.sendOk(req, res, mapAllowedMountRow(created!), undefined, 201);
   });
 
-  app.patch('/api/v1/security/mounts/:mountId', h.authenticate, h.requirePermission('security:write'), (req, res) => {
+  app.patch('/api/v1/security/mounts/:mountId', h.authenticate, h.requirePermission('security:write'), async (req, res) => {
     const parsed = validateWithZod(allowedMountPatchSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
-    const existing = store.db.prepare('SELECT * FROM allowed_mounts WHERE id = ?').get(routeParam(req, 'mountId')) as
-      | Record<string, unknown>
-      | undefined;
+    const mountId = routeParam(req, 'mountId');
+    const existing = await store.repos.security.getAllowedMountById(mountId);
     if (!existing) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Mount not found');
       return;
     }
-    const enabled = parsed.data.enabled !== undefined ? (parsed.data.enabled ? 1 : 0) : Number(existing.enabled);
-    const accessMode = parsed.data.accessMode ?? String(existing.access_mode);
-    store.db
-      .prepare('UPDATE allowed_mounts SET enabled = ?, access_mode = ? WHERE id = ?')
-      .run(enabled, accessMode, routeParam(req, 'mountId'));
-    store.appendAudit({
+    const enabled = parsed.data.enabled !== undefined ? (parsed.data.enabled ? 1 : 0) : existing.enabled;
+    const accessMode = parsed.data.accessMode ?? existing.accessMode;
+    await store.repos.security.updateAllowedMount(mountId, { enabled, accessMode });
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'ALLOWED_MOUNT_UPDATED',
       resourceType: 'allowed_mount',
-      resourceId: routeParam(req, 'mountId'),
+      resourceId: mountId,
       details: { enabled: Boolean(enabled), accessMode },
       ipAddress: req.ip,
     });
-    const updated = store.db.prepare('SELECT * FROM allowed_mounts WHERE id = ?').get(routeParam(req, 'mountId')) as Record<string, unknown>;
-    h.sendOk(req, res, mapAllowedMountRow(updated));
+    const updated = await store.repos.security.getAllowedMountById(mountId);
+    h.sendOk(req, res, mapAllowedMountRow(updated!));
   });
 
-  app.delete('/api/v1/security/mounts/:mountId', h.authenticate, h.requirePermission('security:write'), (req, res) => {
-    const resDel = store.db.prepare('DELETE FROM allowed_mounts WHERE id = ?').run(routeParam(req, 'mountId'));
-    if (Number(resDel.changes) === 0) {
+  app.delete('/api/v1/security/mounts/:mountId', h.authenticate, h.requirePermission('security:write'), async (req, res) => {
+    const mountId = routeParam(req, 'mountId');
+    const deleted = await store.repos.security.deleteAllowedMount(mountId);
+    if (!deleted) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Mount not found');
       return;
     }
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'ALLOWED_MOUNT_DELETED',
       resourceType: 'allowed_mount',
-      resourceId: routeParam(req, 'mountId'),
+      resourceId: mountId,
       ipAddress: req.ip,
     });
     h.sendOk(req, res, { deleted: true });
   });
 
-  app.post('/api/v1/security/kms/rotate', h.authenticate, h.requirePermission('security:write'), (req, res) => {
+  app.post('/api/v1/security/kms/rotate', h.authenticate, h.requirePermission('security:write'), async (req, res) => {
     try {
-      const result = kms.rotateKeys({ id: req.actor!.id, email: req.actor!.email, ip: req.ip });
+      const result = await kms.rotateKeys({ id: req.actor!.id, email: req.actor!.email, ip: req.ip });
       h.sendOk(req, res, result);
     } catch (err) {
       h.sendErr(req, res, 500, 'KMS_ROTATION_FAILED', err instanceof Error ? err.message : 'KMS rotation failed');
     }
   });
 
-  app.post('/api/v1/security/backups', h.authenticate, h.requirePermission('security:write'), (req, res) => {
+  app.post('/api/v1/security/backups', h.authenticate, h.requirePermission('security:write'), async (req, res) => {
     const label = String(req.body?.label ?? '').trim();
-    const summary = backups.createSnapshot(label, { id: req.actor!.id, email: req.actor!.email, ip: req.ip });
+    const summary = await backups.createSnapshot(label, { id: req.actor!.id, email: req.actor!.email, ip: req.ip });
     h.sendOk(req, res, summary, undefined, 201);
   });
 
-  app.post('/api/v1/security/backups/:backupId/verify', h.authenticate, h.requirePermission('security:read'), (req, res) => {
+  app.post('/api/v1/security/backups/:backupId/verify', h.authenticate, h.requirePermission('security:read'), async (req, res) => {
     try {
-      const verification = backups.verifySnapshot(routeParam(req, 'backupId'));
+      const verification = await backups.verifySnapshot(routeParam(req, 'backupId'));
       h.sendOk(req, res, verification);
     } catch (err) {
       h.sendErr(req, res, 404, 'NOT_FOUND', err instanceof Error ? err.message : 'Verification failed');

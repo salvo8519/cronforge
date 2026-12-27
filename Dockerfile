@@ -38,7 +38,7 @@ USER node
 
 ENV NODE_ENV=production
 ENV PORT=3000
-ENV CRONFORGE_DB_PATH=/app/data/cronforge.db
+ENV CRONFORGE_DATA_DIR=/app/data/pg18
 ENV EXECUTION_BACKEND=rust
 ENV RUST_RUNNER_BIN=/app/bin/rust-runner
 

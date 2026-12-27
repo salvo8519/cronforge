@@ -1,5 +1,6 @@
 import type { Express } from 'express';
 import type { ControlPlaneDb } from '../db.js';
+import { loadMigrationFiles, runMigrations } from '../db/migrate.js';
 import { assertSafeOutboundUrl } from '../security.js';
 import type { TelemetryService } from '../telemetry.js';
 import {
@@ -8,11 +9,11 @@ import {
   migrationRollbackSchema,
   oidcConfigSchema,
   retentionPolicySchema,
+  routeParam,
   sandboxPolicySchema,
   telemetryConfigSchema,
   validateWithZod,
   workerQueueConfigSchema,
-  routeParam,
 } from '../validation.js';
 import type { XcomService } from '../xcom.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
@@ -30,12 +31,17 @@ export function registerMigrationsTelemetryAndXcomRoutes(
 
   // ==================== SCHEMA MIGRATIONS & DATA MODEL GOVERNANCE ====================
   app.get('/api/v1/security/migrations', h.authenticate, h.requirePermission('security:read'), async (req, res) => {
-    const status = store.migrations.getStatus(store.db, store.adapter.dialect);
-    const repoHealth = await store.repository.healthCheck();
-    const pgPlan = store.migrations.getPostgresMigrationPlan().map((m) => ({
+    const [status, repoHealth] = await Promise.all([
+      store.repos.operations.getMigrationStatus(),
+      store.handle.healthCheck(),
+    ]);
+    const pgPlan = loadMigrationFiles().map((m) => ({
       version: m.version,
       name: m.name,
-      statementCount: m.statements.length,
+      statementCount: m.sql
+        .split('--> statement-breakpoint')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0).length,
       checksumSha256: m.checksumSha256,
     }));
 
@@ -47,52 +53,40 @@ export function registerMigrationsTelemetryAndXcomRoutes(
     });
   });
 
-  app.post('/api/v1/security/migrations/verify', h.authenticate, h.requirePermission('security:read'), (req, res) => {
-    const schemaIntegrity = store.migrations.verifyIntegrity(store.db, store.adapter.dialect);
+  app.post('/api/v1/security/migrations/verify', h.authenticate, h.requirePermission('security:read'), async (req, res) => {
+    const status = await store.repos.operations.getMigrationStatus();
+    const mismatches = status.applied
+      .filter((a) => !a.checksumValid)
+      .map((a) => ({ version: a.version, name: a.name, storedChecksum: a.checksumSha256 }));
+    const schemaIntegrity = {
+      valid: status.integrityOk && status.pendingCount === 0,
+      checkedCount: status.applied.length,
+      mismatches,
+    };
 
     // Validate persisted system_settings records against their canonical Zod models
-    const modelChecks: Array<{ model: string; valid: boolean; error: string | null }> = [];
-    const checks: Array<{ key: string; model: string; check: () => { ok: boolean; message?: string } }> = [
-      {
-        key: 'oidc',
-        model: 'OidcConfig',
-        check: () => validateWithZod(oidcConfigSchema, store.getSetting('oidc', {})),
-      },
-      {
-        key: 'worker_queue',
-        model: 'WorkerQueueConfig',
-        check: () => validateWithZod(workerQueueConfigSchema, store.getSetting('worker_queue', {})),
-      },
-      {
-        key: 'sandbox_policy',
-        model: 'SandboxPolicy',
-        check: () => validateWithZod(sandboxPolicySchema, store.getSetting('sandbox_policy', {})),
-      },
-      {
-        key: 'distribution',
-        model: 'DistributionConfig',
-        check: () => validateWithZod(distributionConfigSchema, store.getSetting('distribution', {})),
-      },
-      {
-        key: 'retention_policy',
-        model: 'RetentionPolicy',
-        check: () => validateWithZod(retentionPolicySchema, store.getSetting('retention_policy', {})),
-      },
-      {
-        key: 'telemetry_config',
-        model: 'TelemetryConfig',
-        check: () => validateWithZod(telemetryConfigSchema, telemetry.getConfig()),
-      },
+    const [oidcVal, workerQueueVal, sandboxVal, distributionVal, retentionVal] = await Promise.all([
+      store.getSetting('oidc', {}),
+      store.getSetting('worker_queue', {}),
+      store.getSetting('sandbox_policy', {}),
+      store.getSetting('distribution', {}),
+      store.getSetting('retention_policy', {}),
+    ]);
+
+    const checks: Array<{ model: string; result: { ok: boolean; message?: string } }> = [
+      { model: 'OidcConfig', result: validateWithZod(oidcConfigSchema, oidcVal) },
+      { model: 'WorkerQueueConfig', result: validateWithZod(workerQueueConfigSchema, workerQueueVal) },
+      { model: 'SandboxPolicy', result: validateWithZod(sandboxPolicySchema, sandboxVal) },
+      { model: 'DistributionConfig', result: validateWithZod(distributionConfigSchema, distributionVal) },
+      { model: 'RetentionPolicy', result: validateWithZod(retentionPolicySchema, retentionVal) },
+      { model: 'TelemetryConfig', result: validateWithZod(telemetryConfigSchema, telemetry.getConfig()) },
     ];
 
-    for (const c of checks) {
-      const result = c.check();
-      modelChecks.push({
-        model: c.model,
-        valid: result.ok,
-        error: result.ok ? null : (result.message ?? 'Validation error'),
-      });
-    }
+    const modelChecks = checks.map((c) => ({
+      model: c.model,
+      valid: c.result.ok,
+      error: c.result.ok ? null : (c.result.message ?? 'Validation error'),
+    }));
 
     const allModelsValid = modelChecks.every((m) => m.valid);
     h.sendOk(req, res, {
@@ -110,47 +104,33 @@ export function registerMigrationsTelemetryAndXcomRoutes(
       return;
     }
 
-    try {
-      const rolled = store.migrations.rollbackLastSqlite(store.db);
-      store.appendAudit({
-        actorId: req.actor!.id,
-        actorEmail: req.actor!.email,
-        action: 'SCHEMA_MIGRATION_ROLLED_BACK',
-        resourceType: 'database',
-        resourceId: `v${rolled.rolledBackVersion}`,
-        details: rolled,
-        ipAddress: req.ip,
-      });
-      h.sendOk(req, res, {
-        ...rolled,
-        status: store.migrations.getStatus(store.db, store.adapter.dialect),
-      });
-    } catch (err) {
-      h.sendErr(req, res, 400, 'MIGRATION_ROLLBACK_FAILED', err instanceof Error ? err.message : 'Rollback failed');
-    }
+    h.sendErr(
+      req,
+      res,
+      400,
+      'MIGRATION_ROLLBACK_UNSUPPORTED',
+      'PostgreSQL 18 Drizzle migrations are forward-only; create a new corrective migration instead of rolling back.'
+    );
   });
 
   app.post('/api/v1/security/migrations/apply', h.authenticate, h.requirePermission('security:write'), async (req, res) => {
     try {
-      const appliedSqlite = store.migrations.applyPendingSqlite(store.db);
-      let appliedPostgres: number[] = [];
-      if (store.pgAdapter.isConfigured()) {
-        const pgRes = await store.migrations.applyPendingPostgres(store.pgAdapter);
-        appliedPostgres = pgRes.appliedVersions;
-      }
-      store.appendAudit({
+      const result = await runMigrations(store.handle);
+      const appliedVersions = result.applied.map((a) => a.version);
+      const status = await store.repos.operations.getMigrationStatus();
+      await store.appendAudit({
         actorId: req.actor!.id,
         actorEmail: req.actor!.email,
         action: 'SCHEMA_MIGRATIONS_APPLIED',
         resourceType: 'database',
-        resourceId: `v${appliedSqlite.currentVersion}`,
-        details: { appliedSqlite: appliedSqlite.appliedVersions, appliedPostgres },
+        resourceId: `v${status.currentVersion}`,
+        details: { appliedVersions },
         ipAddress: req.ip,
       });
       h.sendOk(req, res, {
-        appliedVersions: appliedSqlite.appliedVersions,
-        appliedPostgresVersions: appliedPostgres,
-        status: store.migrations.getStatus(store.db, store.adapter.dialect),
+        appliedVersions,
+        appliedPostgresVersions: appliedVersions,
+        status,
       });
     } catch (err) {
       h.sendErr(req, res, 400, 'MIGRATION_APPLY_FAILED', err instanceof Error ? err.message : 'Apply failed');
@@ -188,8 +168,8 @@ export function registerMigrationsTelemetryAndXcomRoutes(
       }
     }
 
-    const updated = telemetry.updateConfig(parsed.data);
-    store.appendAudit({
+    const updated = await telemetry.updateConfig(parsed.data);
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'TELEMETRY_CONFIG_UPDATED',
@@ -215,13 +195,13 @@ export function registerMigrationsTelemetryAndXcomRoutes(
   });
 
   // ==================== WORKFLOW DAG XCOM (TYPED ARTIFACTS) ====================
-  app.get('/api/v1/workflows/:workflowRunId/xcom', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
-    const items = xcom.listByWorkflow(routeParam(req, 'workflowRunId'));
+  app.get('/api/v1/workflows/:workflowRunId/xcom', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
+    const items = await xcom.listByWorkflow(routeParam(req, 'workflowRunId'));
     h.sendOk(req, res, items, { total: items.length });
   });
 
-  app.get('/api/v1/runs/:runId/xcom', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
-    const items = xcom.listByRun(routeParam(req, 'runId'));
+  app.get('/api/v1/runs/:runId/xcom', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
+    const items = await xcom.listByRun(routeParam(req, 'runId'));
     h.sendOk(req, res, items, { total: items.length });
   });
 }

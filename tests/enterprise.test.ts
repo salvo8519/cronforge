@@ -13,7 +13,7 @@ import { createPlatform } from '../server/platform.js';
 function createTestPlatform() {
   const masterKey = crypto.randomBytes(32).toString('hex');
   return createPlatform({
-    dbPath: ':memory:',
+    memory: true,
     masterKey,
     startScheduler: false,
   });
@@ -44,7 +44,7 @@ function authHeaders(auth: { token: string; csrfToken: string }): Record<string,
 }
 
 test('Enterprise Pillar 1: Async Dispatch (202), Status Polling, Callback SSRF guard & Interactive NAS Connector Test', async () => {
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   const server = platform.app.listen(0);
   const tmpNasDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cronforge-nas-test-'));
 
@@ -153,13 +153,13 @@ test('Enterprise Pillar 1: Async Dispatch (202), Status Polling, Callback SSRF g
     assert.equal(normalizeSshFingerprint(`SHA256:${digest}=`).value, `SHA256:${digest}`);
   } finally {
     server.close();
-    platform.close();
+    await platform.close();
     await fs.rm(tmpNasDir, { recursive: true, force: true });
   }
 });
 
 test('Enterprise Pillar 2: DAG Fan-Out, ALL_PARENTS Fan-In Join & DFS Cycle Prevention', async () => {
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   const server = platform.app.listen(0);
 
   try {
@@ -217,10 +217,11 @@ test('Enterprise Pillar 2: DAG Fan-Out, ALL_PARENTS Fan-In Join & DFS Cycle Prev
     // Wait until Join D completes in this workflow
     let joinDone = false;
     for (let i = 0; i < 60; i++) {
-      const row = platform.store.db
-        .prepare(`SELECT status FROM job_runs WHERE job_id = ? AND workflow_run_id = ?`)
-        .get(jobD, wfId) as { status: string } | undefined;
-      if (row?.status === 'SUCCESS') {
+      const res = await platform.store.handle.executeRaw(
+        `SELECT status FROM job_runs WHERE job_id = $1 AND workflow_run_id = $2`,
+        [jobD, wfId]
+      );
+      if (res.rows[0]?.status === 'SUCCESS') {
         joinDone = true;
         break;
       }
@@ -228,9 +229,11 @@ test('Enterprise Pillar 2: DAG Fan-Out, ALL_PARENTS Fan-In Join & DFS Cycle Prev
     }
     assert.equal(joinDone, true, 'DAG join node D should have executed after both B and C succeeded');
 
-    const wfRuns = platform.store.db
-      .prepare(`SELECT job_id, trigger, status FROM job_runs WHERE workflow_run_id = ?`)
-      .all(wfId) as Array<{ job_id: string; trigger: string; status: string }>;
+    const wfRunsRes = await platform.store.handle.executeRaw(
+      `SELECT job_id, trigger, status FROM job_runs WHERE workflow_run_id = $1`,
+      [wfId]
+    );
+    const wfRuns = wfRunsRes.rows as Array<{ job_id: string; trigger: string; status: string }>;
     assert.equal(wfRuns.length, 4, 'Diamond DAG must execute A, B, C, D exactly once each');
     assert.equal(wfRuns.filter((r) => r.status === 'SUCCESS').length, 4);
     assert.equal(wfRuns.filter((r) => r.trigger === 'DAG').length, 3);
@@ -252,12 +255,12 @@ test('Enterprise Pillar 2: DAG Fan-Out, ALL_PARENTS Fan-In Join & DFS Cycle Prev
     assert.ok(graph.data.recentWorkflows.some((w) => w.workflowRunId === wfId && w.succeeded === 4));
   } finally {
     server.close();
-    platform.close();
+    await platform.close();
   }
 });
 
 test('Enterprise Pillar 3: KMS Backup Re-encryption, Transactional Restore & Bounded DB Retention Pruning', async () => {
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   const server = platform.app.listen(0);
 
   try {
@@ -287,40 +290,38 @@ test('Enterprise Pillar 3: KMS Backup Re-encryption, Transactional Restore & Bou
     assert.ok(rotData.data.reencryptedBackups >= 1);
 
     // 3. Mutate an existing job name, then restore snapshot transactionally
-    platform.store.db.prepare(`UPDATE jobs SET name = 'MUTATED_NAME' WHERE id = ?`).run(SEED_JOB_IDS.healthCheck);
+    await platform.store.handle.executeRaw(`UPDATE jobs SET name = 'MUTATED_NAME' WHERE id = $1`, [
+      SEED_JOB_IDS.healthCheck,
+    ]);
     const restoreRes = await fetch(`${baseUrl}/api/v1/security/backups/${backupId}/restore`, {
       method: 'POST',
       headers: authHeaders(auth),
     });
     assert.equal(restoreRes.status, 200);
-    const restoredJob = platform.store.db
-      .prepare(`SELECT name FROM jobs WHERE id = ?`)
-      .get(SEED_JOB_IDS.healthCheck) as { name: string };
+    const restoredJob = await platform.store.repos.jobs.getJobById(SEED_JOB_IDS.healthCheck);
+    assert.ok(restoredJob);
     assert.notEqual(restoredJob.name, 'MUTATED_NAME');
 
     // 4. Seed expired sessions + old terminal run + open DLQ run, then run Retention Prune
     const oldDate = new Date(Date.now() - 120 * 24 * 60 * 60_000).toISOString();
-    platform.store.db
-      .prepare(
-        `INSERT INTO sessions (token_hash, user_id, csrf_token, created_at, expires_at)
-         VALUES ('expired_hash_1', 'usr_admin', 'csrf', ?, ?)`
-      )
-      .run(oldDate, oldDate);
+    await platform.store.handle.executeRaw(
+      `INSERT INTO sessions (token_hash, user_id, csrf_token, created_at, expires_at)
+       VALUES ('expired_hash_1', 'usr_admin', 'csrf', $1::timestamptz, $2::timestamptz)`,
+      [oldDate, oldDate]
+    );
 
-    platform.store.db
-      .prepare(
-        `INSERT INTO job_runs (id, job_id, version, trigger, status, dry_run, worker, execution_mode, attempt, max_attempts, env_overrides_json, started_at, finished_at)
-         VALUES ('run_old_prunable', ?, 1, 'MANUAL', 'SUCCESS', 0, 'local', 'local-sandbox', 1, 1, '{}', ?, ?),
-                ('run_old_dlq_protected', ?, 1, 'MANUAL', 'FAILED', 0, 'local', 'local-sandbox', 1, 1, '{}', ?, ?)`
-      )
-      .run(SEED_JOB_IDS.healthCheck, oldDate, oldDate, SEED_JOB_IDS.healthCheck, oldDate, oldDate);
+    await platform.store.handle.executeRaw(
+      `INSERT INTO job_runs (id, job_id, version, trigger, status, dry_run, worker, execution_mode, attempt, max_attempts, env_overrides_json, started_at, finished_at)
+       VALUES ('run_old_prunable', $1, 1, 'MANUAL', 'SUCCESS', 0, 'local', 'local-sandbox', 1, 1, '{}', $2::timestamptz, $3::timestamptz),
+              ('run_old_dlq_protected', $4, 1, 'MANUAL', 'FAILED', 0, 'local', 'local-sandbox', 1, 1, '{}', $5::timestamptz, $6::timestamptz)`,
+      [SEED_JOB_IDS.healthCheck, oldDate, oldDate, SEED_JOB_IDS.healthCheck, oldDate, oldDate]
+    );
 
-    platform.store.db
-      .prepare(
-        `INSERT INTO job_dlq (id, run_id, job_id, exit_code, error_code, error_summary, env_overrides_json, replayed, created_at)
-         VALUES ('dlq_keep_1', 'run_old_dlq_protected', ?, 1, 'EXIT_1', 'fail', '{}', 0, ?)`
-      )
-      .run(SEED_JOB_IDS.healthCheck, oldDate);
+    await platform.store.handle.executeRaw(
+      `INSERT INTO job_dlq (id, run_id, job_id, exit_code, error_code, error_summary, env_overrides_json, replayed, created_at)
+       VALUES ('dlq_keep_1', 'run_old_dlq_protected', $1, 1, 'EXIT_1', 'fail', '{}', 0, $2::timestamptz)`,
+      [SEED_JOB_IDS.healthCheck, oldDate]
+    );
 
     const pruneRes = await fetch(`${baseUrl}/api/v1/security/retention/prune`, {
       method: 'POST',
@@ -334,13 +335,8 @@ test('Enterprise Pillar 3: KMS Backup Re-encryption, Transactional Restore & Bou
     assert.ok(pruneReport.data.prunedJobRuns >= 1);
 
     // Prunable run gone, open DLQ run preserved
-    assert.equal(
-      platform.store.db.prepare(`SELECT id FROM job_runs WHERE id = 'run_old_prunable'`).get(),
-      undefined
-    );
-    assert.ok(
-      platform.store.db.prepare(`SELECT id FROM job_runs WHERE id = 'run_old_dlq_protected'`).get()
-    );
+    assert.equal(await platform.store.repos.jobs.getRunById('run_old_prunable'), null);
+    assert.ok(await platform.store.repos.jobs.getRunById('run_old_dlq_protected'));
 
     // Audit chain remains valid after all transactional operations
     const auditVerifyRes = await fetch(`${baseUrl}/api/v1/audit/verify`, { headers: authHeaders(auth) });
@@ -349,12 +345,12 @@ test('Enterprise Pillar 3: KMS Backup Re-encryption, Transactional Restore & Bou
     assert.equal(auditVerify.data.valid, true);
   } finally {
     server.close();
-    platform.close();
+    await platform.close();
   }
 });
 
 test('Enterprise Pillar 4: HA Leader Election Contention, SQL Tag Queue & SRE Lease Watchdog', async () => {
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   const server = platform.app.listen(0);
 
   try {
@@ -371,68 +367,61 @@ test('Enterprise Pillar 4: HA Leader Election Contention, SQL Tag Queue & SRE Le
     assert.equal(nodeA.getStatus().isLeader, true);
     assert.equal(nodeB.getStatus().isLeader, false);
 
-    nodeA.stop();
+    await nodeA.stop();
     assert.equal((await nodeB.tryAcquireOrRenew()).isLeader, true);
     assert.equal(nodeB.getStatus().isLeader, true);
-    nodeB.stop();
+    await nodeB.stop();
 
     // 2. Direct SQL tag-filtered queue avoids head-of-line blocking beyond 25 queued runs
     const now = new Date().toISOString();
-    platform.store.db
-      .prepare(
-        `INSERT INTO jobs (id, name, slug, description, tags_json, runtime, status, cron_expression, timezone, timeout_seconds, max_retries, retry_backoff_sec, concurrency_policy, expected_exit_code, secret_keys_json, target_agent_tag, current_version, script_body, created_at, updated_at)
-         VALUES ('job_tag_other', 'Other Tag', 'other-tag', '', '[]', 'bash', 'ACTIVE', '0 0 * * *', 'UTC', 30, 0, 5, 'ALLOW', 0, '[]', 'dc-rome', 1, 'echo 1', ?, ?),
-                ('job_tag_milano', 'Milano Tag', 'milano-tag', '', '[]', 'bash', 'ACTIVE', '0 0 * * *', 'UTC', 30, 0, 5, 'ALLOW', 0, '[]', 'lan-milano', 1, 'echo 2', ?, ?)`
-      )
-      .run(now, now, now, now);
+    await platform.store.handle.executeRaw(
+      `INSERT INTO jobs (id, name, slug, description, tags_json, runtime, status, cron_expression, timezone, timeout_seconds, max_retries, retry_backoff_sec, concurrency_policy, expected_exit_code, secret_keys_json, target_agent_tag, current_version, script_body, created_at, updated_at)
+       VALUES ('job_tag_other', 'Other Tag', 'other-tag', '', '[]', 'bash', 'ACTIVE', '0 0 * * *', 'UTC', 30, 0, 5, 'ALLOW', 0, '[]', 'dc-rome', 1, 'echo 1', $1::timestamptz, $2::timestamptz),
+              ('job_tag_milano', 'Milano Tag', 'milano-tag', '', '[]', 'bash', 'ACTIVE', '0 0 * * *', 'UTC', 30, 0, 5, 'ALLOW', 0, '[]', 'lan-milano', 1, 'echo 2', $3::timestamptz, $4::timestamptz)`,
+      [now, now, now, now]
+    );
 
     for (let i = 0; i < 35; i++) {
       const ts = new Date(Date.now() - 60_000 + i * 100).toISOString();
-      platform.store.db
-        .prepare(
-          `INSERT INTO job_runs (id, job_id, version, trigger, status, dry_run, worker, execution_mode, attempt, max_attempts, env_overrides_json, started_at)
-           VALUES (?, 'job_tag_other', 1, 'MANUAL', 'QUEUED', 0, 'remote-agent', 'remote-agent', 1, 1, '{}', ?)`
-        )
-        .run(`run_block_${i}`, ts);
-      platform.store.db
-        .prepare(
-          `INSERT INTO agent_dispatch_queue (run_id, target_tag, payload_ciphertext, status, created_at)
-           VALUES (?, 'dc-rome', 'v1:dummy', 'PENDING', ?)`
-        )
-        .run(`run_block_${i}`, ts);
+      await platform.store.handle.executeRaw(
+        `INSERT INTO job_runs (id, job_id, version, trigger, status, dry_run, worker, execution_mode, attempt, max_attempts, env_overrides_json, started_at)
+         VALUES ($1, 'job_tag_other', 1, 'MANUAL', 'QUEUED', 0, 'remote-agent', 'remote-agent', 1, 1, '{}', $2::timestamptz)`,
+        [`run_block_${i}`, ts]
+      );
+      await platform.store.handle.executeRaw(
+        `INSERT INTO agent_dispatch_queue (run_id, target_tag, payload_ciphertext, status, created_at)
+         VALUES ($1, 'dc-rome', 'v1:dummy', 'PENDING', $2::timestamptz)`,
+        [`run_block_${i}`, ts]
+      );
     }
     const targetTs = new Date().toISOString();
-    platform.store.db
-      .prepare(
-        `INSERT INTO job_runs (id, job_id, version, trigger, status, dry_run, worker, execution_mode, attempt, max_attempts, env_overrides_json, started_at)
-         VALUES ('run_target_milano', 'job_tag_milano', 1, 'MANUAL', 'QUEUED', 0, 'remote-agent', 'remote-agent', 1, 1, '{}', ?)`
-      )
-      .run(targetTs);
-    platform.store.db
-      .prepare(
-        `INSERT INTO agent_dispatch_queue (run_id, target_tag, payload_ciphertext, status, created_at)
-         VALUES ('run_target_milano', 'lan-milano', 'v1:dummy', 'PENDING', ?)`
-      )
-      .run(targetTs);
+    await platform.store.handle.executeRaw(
+      `INSERT INTO job_runs (id, job_id, version, trigger, status, dry_run, worker, execution_mode, attempt, max_attempts, env_overrides_json, started_at)
+       VALUES ('run_target_milano', 'job_tag_milano', 1, 'MANUAL', 'QUEUED', 0, 'remote-agent', 'remote-agent', 1, 1, '{}', $1::timestamptz)`,
+      [targetTs]
+    );
+    await platform.store.handle.executeRaw(
+      `INSERT INTO agent_dispatch_queue (run_id, target_tag, payload_ciphertext, status, created_at)
+       VALUES ('run_target_milano', 'lan-milano', 'v1:dummy', 'PENDING', $1::timestamptz)`,
+      [targetTs]
+    );
 
-    const found = platform.agentTransport.findPendingForTags(['lan-milano']);
+    const found = await platform.agentTransport.findPendingForTags(['lan-milano']);
     assert.ok(found);
-    assert.equal(found.run_id, 'run_target_milano');
+    assert.equal(found.runId, 'run_target_milano');
 
     // 3. SRE Lease Watchdog reaps orphaned RUNNING remote run & routes to DLQ
     const expiredTs = new Date(Date.now() - 600_000).toISOString();
-    platform.store.db
-      .prepare(
-        `INSERT INTO job_runs (id, job_id, version, trigger, status, dry_run, worker, execution_mode, agent_id, attempt, max_attempts, env_overrides_json, started_at)
-         VALUES ('run_orphan_lease', 'job_tag_milano', 1, 'MANUAL', 'RUNNING', 0, 'agent:dead', 'remote-agent', 'agt_dead', 1, 1, '{}', ?)`
-      )
-      .run(expiredTs);
-    platform.store.db
-      .prepare(
-        `INSERT INTO agent_dispatch_queue (run_id, agent_id, target_tag, payload_ciphertext, status, claimed_at, created_at)
-         VALUES ('run_orphan_lease', 'agt_dead', 'lan-milano', 'v1:dummy', 'CLAIMED', ?, ?)`
-      )
-      .run(expiredTs, expiredTs);
+    await platform.store.handle.executeRaw(
+      `INSERT INTO job_runs (id, job_id, version, trigger, status, dry_run, worker, execution_mode, agent_id, attempt, max_attempts, env_overrides_json, started_at)
+       VALUES ('run_orphan_lease', 'job_tag_milano', 1, 'MANUAL', 'RUNNING', 0, 'agent:dead', 'remote-agent', 'agt_dead', 1, 1, '{}', $1::timestamptz)`,
+      [expiredTs]
+    );
+    await platform.store.handle.executeRaw(
+      `INSERT INTO agent_dispatch_queue (run_id, agent_id, target_tag, payload_ciphertext, status, claimed_at, created_at)
+       VALUES ('run_orphan_lease', 'agt_dead', 'lan-milano', 'v1:dummy', 'CLAIMED', $1::timestamptz, $2::timestamptz)`,
+      [expiredTs, expiredTs]
+    );
 
     const reapRes = await fetch(`${baseUrl}/api/v1/security/sre/reap-leases`, {
       method: 'POST',
@@ -442,23 +431,21 @@ test('Enterprise Pillar 4: HA Leader Election Contention, SQL Tag Queue & SRE Le
     const reapBody = (await reapRes.json()) as { data: { reaped: number } };
     assert.equal(reapBody.data.reaped, 1);
 
-    const reapedRun = platform.store.db
-      .prepare(`SELECT status FROM job_runs WHERE id = 'run_orphan_lease'`)
-      .get() as { status: string };
+    const reapedRun = await platform.store.repos.jobs.getRunById('run_orphan_lease');
+    assert.ok(reapedRun);
     assert.equal(reapedRun.status, 'TIMEOUT');
-    const dlqRow = platform.store.db
-      .prepare(`SELECT error_code, error_summary FROM job_dlq WHERE run_id = 'run_orphan_lease'`)
-      .get() as { error_code: string; error_summary: string } | undefined;
-    assert.equal(dlqRow?.error_code, 'TIMEOUT');
-    assert.ok(dlqRow?.error_summary.toLowerCase().includes('lease expired'));
+    const dlqItems = await platform.store.repos.jobs.listDlq(false);
+    const dlqRow = dlqItems.find((item) => item.runId === 'run_orphan_lease');
+    assert.equal(dlqRow?.errorCode, 'TIMEOUT');
+    assert.ok(dlqRow?.errorSummary.toLowerCase().includes('lease expired'));
   } finally {
     server.close();
-    platform.close();
+    await platform.close();
   }
 });
 
 test('Enterprise Pillar 5: Single-Use SSE Tickets, Legacy ?token= Rejection, /metrics & /api/docs Protection & Signed Agent Releases', async () => {
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   const server = platform.app.listen(0);
 
   try {
@@ -593,6 +580,6 @@ test('Enterprise Pillar 5: Single-Use SSE Tickets, Legacy ?token= Rejection, /me
     assert.equal(verifyBody.data.valid, true);
   } finally {
     server.close();
-    platform.close();
+    await platform.close();
   }
 });

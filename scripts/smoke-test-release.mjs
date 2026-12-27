@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Cross-OS automated smoke test for CronForge staged release bundles & source builds.
- * Boots the Control Plane against a temporary SQLite DB on an ephemeral port,
- * verifies /api/v1/health, /metrics, OpenAPI, and Schema Migrations v1..v3, then shuts down cleanly.
+ * Boots the Control Plane against a temporary PGlite (PostgreSQL 18) data dir on an ephemeral port,
+ * verifies /api/v1/health, /metrics, OpenAPI, and PostgreSQL 18 schema migrations, then shuts down cleanly.
  */
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -57,7 +57,7 @@ async function waitForHealth(baseUrl, timeoutMs) {
 async function main() {
   const args = parseArgs(process.argv);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronforge-smoke-'));
-  const dbPath = path.join(tmpDir, 'smoke.db');
+  const dataDir = path.join(tmpDir, 'pg18');
   const port = await getFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const masterKey = crypto.randomBytes(32).toString('hex');
@@ -103,7 +103,8 @@ async function main() {
       ...process.env,
       NODE_ENV: 'production',
       PORT: String(port),
-      CRONFORGE_DB_PATH: dbPath,
+      CRONFORGE_DATA_DIR: dataDir,
+      MIGRATE_ON_START: 'true',
       CRONFORGE_MASTER_KEY: masterKey,
       ALLOW_DEMO_LOGIN: 'true',
       DISABLE_VITE_DEV: 'true',
@@ -123,10 +124,12 @@ async function main() {
 
   try {
     const health = await waitForHealth(baseUrl, args.timeoutMs);
-    if (!health?.success || health?.data?.status !== 'healthy') {
+    if (!health?.success || health?.data?.status !== 'healthy' || health?.data?.dialect !== 'postgres') {
       throw new Error(`Unexpected /api/v1/health response: ${JSON.stringify(health)}`);
     }
-    console.log(`[smoke-test] /api/v1/health OK (dialect=${health.data.dialect}, leader=${health.data.isClusterLeader})`);
+    console.log(
+      `[smoke-test] /api/v1/health OK (dialect=${health.data.dialect}, driver=${health.data.driver}, pg=${health.data.serverVersion}, leader=${health.data.isClusterLeader})`
+    );
 
     const metricsRes = await fetch(`${baseUrl}/metrics`);
     const metricsText = await metricsRes.text();
@@ -150,11 +153,20 @@ async function main() {
       headers: { Authorization: `Bearer ${token}` },
     });
     const migBody = await migRes.json();
-    if (!migRes.ok || !migBody?.data?.status?.integrityOk || migBody.data.status.currentVersion < 4) {
+    const migStatus = migBody?.data?.status;
+    const migDialect = migStatus?.activeDialect ?? migStatus?.dialect;
+    if (
+      !migRes.ok ||
+      !migStatus?.integrityOk ||
+      migDialect !== 'postgres' ||
+      migStatus.pendingCount !== 0 ||
+      !Array.isArray(migStatus.applied) ||
+      migStatus.applied.length < 2
+    ) {
       throw new Error(`Schema migrations verification failed: ${JSON.stringify(migBody)}`);
     }
     console.log(
-      `[smoke-test] Migrations v${migBody.data.status.currentVersion} verified (${migBody.data.registeredModels.length} Zod models)`
+      `[smoke-test] Migrations v${migStatus.currentVersion} (${migStatus.applied.length} applied, ${migDialect}) verified (${migBody.data.registeredModels.length} Zod models)`
     );
 
     const keyRes = await fetch(`${baseUrl}/api/v1/security/agent-signing-key`, {

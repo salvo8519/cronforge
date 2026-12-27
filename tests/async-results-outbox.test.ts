@@ -51,9 +51,8 @@ async function waitForRunTerminal(runId: string, timeoutMs = 10_000) {
 describe('CronForge Async Result Delivery (cronforge.result.v1), Claim-Check Artifacts & Event Bus', () => {
   before(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronforge-async-results-test-'));
-    const dbPath = path.join(tmpDir, 'cronforge-async.db');
-    platform = createPlatform({
-      dbPath,
+    platform = await createPlatform({
+      memory: true,
       masterKey: crypto.randomBytes(32).toString('hex'),
       startScheduler: false,
     });
@@ -77,7 +76,7 @@ describe('CronForge Async Result Delivery (cronforge.result.v1), Claim-Check Art
 
   after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    platform.close();
+    await platform.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 

@@ -1,0 +1,14 @@
+{
+	auto_https off
+	admin off
+}
+
+:3000 {
+	reverse_proxy cronforge-api:3000 {
+		# Disable response buffering so SSE streams (/api/v1/events/stream, live run logs) flush immediately
+		flush_interval -1
+		health_uri /api/v1/health
+		health_interval 10s
+		health_timeout 3s
+	}
+}

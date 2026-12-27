@@ -7,11 +7,14 @@ import { ClusterLeaderCoordinator } from './clusterLeader.js';
 import { generateSecureToken, sha256Hex, verifyPassword } from './crypto.js';
 import { DagService } from './dag.js';
 import { ControlPlaneDb } from './db.js';
+import type { DatabaseHandle } from './db/client.js';
+import { apiErrorHandler, apiNotFoundHandler } from './errors.js';
 import { JobExecutor } from './executor.js';
 import { GarageStorageService } from './garageStorage.js';
 import { JetStreamMeshService, resolveProcessRole } from './jetstream.js';
 import { KmsService } from './kms.js';
 import { RunLogBatcher } from './logBatcher.js';
+import { logger } from './logger.js';
 import { AuditMerkleService } from './merkleAudit.js';
 import { renderPrometheusMetrics } from './metrics.js';
 import { buildOpenApiSpec, normalizeApiDocsLocale, renderScalarDocsHtml } from './openapi.js';
@@ -29,19 +32,18 @@ import { registerSecretsWebhooksKeysAndUsersRoutes } from './routes/secretsWebho
 import { registerSecurityAdminRoutes } from './routes/securityAdminRoutes.js';
 import { CronScheduler } from './scheduler.js';
 import {
-  apiKeyRateLimiter,
   ipRateLimiter,
   securityHeadersMiddleware,
   TIER_RATE_LIMITS,
 } from './security.js';
 import { SseTicketStore } from './sseTickets.js';
 import { TelemetryService, type W3CTraceContext } from './telemetry.js';
-import {
-  type ApiResponseEnvelope,
-  type Permission,
-  type ProcessRole,
-  type RateLimitTier,
-  type SecurityEndpointsConfig,
+import type {
+  ApiResponseEnvelope,
+  Permission,
+  ProcessRole,
+  RateLimitTier,
+  SecurityEndpointsConfig,
 } from './types.js';
 import { demoLoginSchema, loginSchema, validateWithZod } from './validation.js';
 import { WebhookService } from './webhooks.js';
@@ -88,7 +90,7 @@ export interface PlatformContext {
   resultDelivery: ResultDeliveryService;
   executor: JobExecutor;
   scheduler: CronScheduler;
-  close: () => void;
+  close: () => Promise<void>;
 }
 
 function sendOk<T>(req: Request, res: Response, data: T, meta?: Record<string, unknown>, status = 200): void {
@@ -160,14 +162,41 @@ function clearSessionCookie(req: Request, res: Response): void {
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
-export function createPlatform(options?: {
+export async function createPlatform(options?: {
+  dbHandle?: DatabaseHandle;
+  databaseUrl?: string;
+  dataDir?: string;
+  memory?: boolean;
+  /** Legacy test option: ':memory:' maps to in-memory PGlite, file path maps to PGlite directory */
   dbPath?: string;
   masterKey?: string;
   startScheduler?: boolean;
   role?: ProcessRole;
-}): PlatformContext {
+  migrateOnStart?: boolean;
+  seed?: boolean;
+}): Promise<PlatformContext> {
   const role = resolveProcessRole(options?.role);
-  const store = new ControlPlaneDb(options?.dbPath, options?.masterKey);
+
+  let memory = options?.memory;
+  let dataDir = options?.dataDir;
+  if (!options?.dbHandle && !options?.databaseUrl && options?.dbPath) {
+    if (options.dbPath === ':memory:') {
+      memory = true;
+    } else if (!dataDir) {
+      dataDir = `${options.dbPath}.pg18`;
+    }
+  }
+
+  const store = await ControlPlaneDb.create({
+    dbHandle: options?.dbHandle,
+    databaseUrl: options?.databaseUrl,
+    dataDir,
+    memory,
+    masterKey: options?.masterKey,
+    migrateOnStart: options?.migrateOnStart,
+    seed: options?.seed,
+  });
+
   const kms = new KmsService(store);
   const webhooks = new WebhookService(store, kms);
   const backups = new BackupService(store, kms);
@@ -175,7 +204,7 @@ export function createPlatform(options?: {
   const dag = new DagService(store);
   const retention = new RetentionService(store);
   const leader = new ClusterLeaderCoordinator(store);
-  const sseTickets = new SseTicketStore();
+  const sseTickets = new SseTicketStore(store);
   const xcom = new XcomService(store);
   const telemetry = new TelemetryService(store);
   const garage = new GarageStorageService(store, kms);
@@ -183,6 +212,14 @@ export function createPlatform(options?: {
   const merkleAudit = new AuditMerkleService(store);
   const jetstream = new JetStreamMeshService(store, role);
   const resultDelivery = new ResultDeliveryService(store, garage, jetstream, xcom, webhooks);
+
+  await Promise.all([
+    telemetry.init(),
+    garage.init(),
+    agentTransport.ed25519.init(),
+    logBatcher.init(),
+  ]);
+
   const executor = new JobExecutor(store, kms, webhooks);
   executor.attachAgentTransport(agentTransport);
   executor.attachDagService(dag);
@@ -204,11 +241,14 @@ export function createPlatform(options?: {
   const shouldStartScheduler =
     options?.startScheduler !== undefined ? options.startScheduler : role === 'all' || role === 'scheduler';
   if (shouldStartScheduler) {
-    scheduler.start();
+    await scheduler.start();
   }
-  void jetstream.connectIfEnabled().catch(() => {});
+  void jetstream.connectIfEnabled().catch((err) => {
+    logger.debug({ err }, 'Optional NATS JetStream mesh connection skipped on startup');
+  });
 
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(securityHeadersMiddleware);
   app.use(
@@ -263,49 +303,41 @@ export function createPlatform(options?: {
     return crypto.timingSafeEqual(a, b);
   };
 
-  const hasAuthenticatedSessionOrKey = (req: Request): boolean => {
+  const hasAuthenticatedSessionOrKey = async (req: Request): Promise<boolean> => {
     const cookies = parseCookies(req.headers.cookie);
     const authHeader = req.headers.authorization;
     if (authHeader?.startsWith('Bearer ')) {
       const raw = authHeader.slice(7).trim();
       if (raw.startsWith('cf_live_')) {
-        const keyRow = store.db
-          .prepare('SELECT revoked FROM api_keys WHERE key_hash = ?')
-          .get(sha256Hex(raw)) as { revoked: number } | undefined;
+        const keyRow = await store.repos.identity.getApiKeyByHash(sha256Hex(raw));
         if (keyRow && !keyRow.revoked) return true;
       } else {
-        const sess = store.db
-          .prepare('SELECT expires_at FROM sessions WHERE token_hash = ?')
-          .get(sha256Hex(raw)) as { expires_at: string } | undefined;
-        if (sess && new Date(sess.expires_at).getTime() > Date.now()) return true;
+        if (await store.repos.identity.hasValidSession(sha256Hex(raw))) return true;
       }
     }
     if (cookies.cf_session) {
-      const sess = store.db
-        .prepare('SELECT expires_at FROM sessions WHERE token_hash = ?')
-        .get(sha256Hex(cookies.cf_session)) as { expires_at: string } | undefined;
-      if (sess && new Date(sess.expires_at).getTime() > Date.now()) return true;
+      if (await store.repos.identity.hasValidSession(sha256Hex(cookies.cf_session))) return true;
     }
     return false;
   };
 
   // Observability & OpenAPI routes (with optional production endpoint protection)
-  app.get('/metrics', (req, res) => {
-    const cfg = store.getSetting<SecurityEndpointsConfig>('security_endpoints', DEFAULT_SECURITY_ENDPOINTS);
+  app.get('/metrics', async (req, res) => {
+    const cfg = await store.getSetting<SecurityEndpointsConfig>('security_endpoints', DEFAULT_SECURITY_ENDPOINTS);
     if (cfg.protectMetrics) {
       const allowedLocal = cfg.allowLocalhostMetricsWithoutToken !== false && isLocalRequest(req);
-      if (!allowedLocal && !hasValidMetricsBearer(req, cfg) && !hasAuthenticatedSessionOrKey(req)) {
+      if (!allowedLocal && !hasValidMetricsBearer(req, cfg) && !(await hasAuthenticatedSessionOrKey(req))) {
         res.status(401).setHeader('WWW-Authenticate', 'Bearer realm="CronForge Metrics"').send('Unauthorized\n');
         return;
       }
     }
     res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
-    res.send(renderPrometheusMetrics(store, leader));
+    res.send(await renderPrometheusMetrics(store, leader));
   });
 
-  app.get('/api/v1/openapi.json', (req, res) => {
-    const cfg = store.getSetting<SecurityEndpointsConfig>('security_endpoints', DEFAULT_SECURITY_ENDPOINTS);
-    if (cfg.protectApiDocs && !hasAuthenticatedSessionOrKey(req)) {
+  app.get('/api/v1/openapi.json', async (req, res) => {
+    const cfg = await store.getSetting<SecurityEndpointsConfig>('security_endpoints', DEFAULT_SECURITY_ENDPOINTS);
+    if (cfg.protectApiDocs && !(await hasAuthenticatedSessionOrKey(req))) {
       sendErr(req, res, 401, 'DOCS_PROTECTED', 'Authentication required to access OpenAPI specification');
       return;
     }
@@ -317,9 +349,9 @@ export function createPlatform(options?: {
     res.json(buildOpenApiSpec(`${proto}://${host}`, locale));
   });
 
-  app.get('/api/docs', (req, res) => {
-    const cfg = store.getSetting<SecurityEndpointsConfig>('security_endpoints', DEFAULT_SECURITY_ENDPOINTS);
-    if (cfg.protectApiDocs && !hasAuthenticatedSessionOrKey(req)) {
+  app.get('/api/docs', async (req, res) => {
+    const cfg = await store.getSetting<SecurityEndpointsConfig>('security_endpoints', DEFAULT_SECURITY_ENDPOINTS);
+    if (cfg.protectApiDocs && !(await hasAuthenticatedSessionOrKey(req))) {
       res.status(401).send('Authentication required to view API documentation');
       return;
     }
@@ -328,13 +360,32 @@ export function createPlatform(options?: {
     res.send(renderScalarDocsHtml({ locale }));
   });
 
-  app.get('/api/v1/health', (req, res) => {
-    const schedulerCfg = store.getSetting<{ enabled: boolean }>('scheduler', { enabled: true });
-    const lease = leader.getStatus();
+  app.get('/api/v1/health', async (req, res) => {
+    const dbHealth = await store.handle.healthCheck();
+    if (!dbHealth.ok || dbHealth.appliedMigrations === 0) {
+      sendErr(
+        req,
+        res,
+        503,
+        'DATABASE_UNAVAILABLE',
+        dbHealth.error ?? 'PostgreSQL 18 database is not ready or migrations have not been applied'
+      );
+      return;
+    }
+
+    const [schedulerCfg, lease] = await Promise.all([
+      store.getSetting<{ enabled: boolean }>('scheduler', { enabled: true }),
+      leader.getStatus(),
+    ]);
+
     sendOk(req, res, {
       status: 'healthy',
       role,
-      dialect: store.adapter.dialect,
+      dialect: 'postgres',
+      driver: dbHealth.driver,
+      serverVersion: dbHealth.serverVersion,
+      appliedMigrations: dbHealth.appliedMigrations,
+      dbLatencyMs: dbHealth.latencyMs,
       executionBackend: process.env.EXECUTION_BACKEND === 'rust' ? 'rust' : 'node',
       schedulerEnabled: schedulerCfg.enabled && shouldStartScheduler,
       isClusterLeader: lease.isLeader,
@@ -347,146 +398,128 @@ export function createPlatform(options?: {
   });
 
   // Helper to resolve authentication from Session Cookie, Bearer Session, Bearer API Key, or 30s single-use SSE Ticket
-  const authenticate = (req: Request, res: Response, next: NextFunction): void => {
-    const authHeader = req.headers.authorization;
-    const cookies = parseCookies(req.headers.cookie);
+  const authenticate = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const authHeader = req.headers.authorization;
+      const cookies = parseCookies(req.headers.cookie);
 
-    const resolveSessionToken = (rawToken: string, viaCookie: boolean): AuthActor | null => {
-      const tokenHash = sha256Hex(rawToken);
-      const row = store.db
-        .prepare(
-          `SELECT s.csrf_token, s.expires_at, u.id, u.email, u.full_name, u.role_id, u.active, r.permissions_json
-           FROM sessions s
-           JOIN users u ON u.id = s.user_id
-           JOIN roles r ON r.id = u.role_id
-           WHERE s.token_hash = ?`
-        )
-        .get(tokenHash) as
-        | {
-            csrf_token: string;
-            expires_at: string;
-            id: string;
-            email: string;
-            full_name: string;
-            role_id: string;
-            active: number;
-            permissions_json: string;
-          }
-        | undefined;
-
-      if (!row || !row.active || new Date(row.expires_at).getTime() < Date.now()) {
-        return null;
-      }
-
-      const perms = new Set<Permission>(JSON.parse(row.permissions_json) as Permission[]);
-      return {
-        type: 'session',
-        id: row.id,
-        email: row.email,
-        fullName: row.full_name,
-        roleId: row.role_id,
-        permissions: perms,
-        csrfToken: viaCookie ? row.csrf_token : undefined,
-      };
-    };
-
-    // 1. Bearer Header (API Key or Session Token)
-    if (authHeader?.startsWith('Bearer ')) {
-      const raw = authHeader.slice(7).trim();
-      if (raw.startsWith('cf_live_')) {
-        const keyHash = sha256Hex(raw);
-        const keyRow = store.db
-          .prepare('SELECT id, name, scopes_json, rate_limit_tier, revoked FROM api_keys WHERE key_hash = ?')
-          .get(keyHash) as
-          | { id: string; name: string; scopes_json: string; rate_limit_tier: RateLimitTier; revoked: number }
-          | undefined;
-
-        if (!keyRow || keyRow.revoked) {
-          sendErr(req, res, 401, 'INVALID_API_KEY', 'API key is invalid or revoked');
-          return;
+      const resolveSessionToken = async (rawToken: string, viaCookie: boolean): Promise<AuthActor | null> => {
+        const tokenHash = sha256Hex(rawToken);
+        const row = await store.repos.identity.getSessionWithUser(tokenHash);
+        if (!row || !row.active || new Date(row.expiresAt).getTime() < Date.now()) {
+          return null;
         }
-
-        const tier = TIER_RATE_LIMITS[keyRow.rate_limit_tier] ?? TIER_RATE_LIMITS.standard;
-        const limit = apiKeyRateLimiter.check(`key:${keyRow.id}`, tier.maxRequests, tier.windowMs);
-        res.setHeader('X-RateLimit-Tier', keyRow.rate_limit_tier);
-        res.setHeader('X-RateLimit-Remaining', String(limit.remaining));
-        if (!limit.allowed) {
-          sendErr(req, res, 429, 'API_KEY_RATE_LIMITED', `Rate limit exceeded for tier "${keyRow.rate_limit_tier}"`);
-          return;
-        }
-
-        store.db
-          .prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?')
-          .run(new Date().toISOString(), keyRow.id);
-
-        req.actor = {
-          type: 'api_key',
-          id: keyRow.id,
-          email: `apikey:${keyRow.name}`,
-          fullName: keyRow.name,
-          roleId: 'api_consumer',
-          permissions: new Set<Permission>(JSON.parse(keyRow.scopes_json) as Permission[]),
+        const perms = new Set<Permission>(JSON.parse(row.permissionsJson) as Permission[]);
+        return {
+          type: 'session',
+          id: row.userId,
+          email: row.email,
+          fullName: row.fullName,
+          roleId: row.roleId,
+          permissions: perms,
+          csrfToken: viaCookie ? row.csrfToken : undefined,
         };
-        next();
-        return;
-      }
+      };
 
-      const sessionActor = resolveSessionToken(raw, false);
-      if (sessionActor) {
-        req.actor = sessionActor;
-        next();
-        return;
-      }
-    }
+      // 1. Bearer Header (API Key or Session Token)
+      if (authHeader?.startsWith('Bearer ')) {
+        const raw = authHeader.slice(7).trim();
+        if (raw.startsWith('cf_live_')) {
+          const keyHash = sha256Hex(raw);
+          const keyRow = await store.repos.identity.getApiKeyByHash(keyHash);
 
-    // 2. Session Cookie
-    if (cookies.cf_session) {
-      const sessionActor = resolveSessionToken(cookies.cf_session, true);
-      if (sessionActor) {
-        // CSRF enforcement on all mutating cookie-authenticated requests
-        const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
-        if (isMutating) {
-          const headerCsrf = String(req.headers['x-csrf-token'] ?? '');
-          const requestedWith = String(req.headers['x-requested-with'] ?? '');
-          const expectedCsrf = sessionActor.csrfToken ?? '';
-          const headerBuf = Buffer.from(headerCsrf, 'utf8');
-          const expectedBuf = Buffer.from(expectedCsrf, 'utf8');
-          const csrfValid =
-            headerBuf.length > 0 &&
-            headerBuf.length === expectedBuf.length &&
-            crypto.timingSafeEqual(headerBuf, expectedBuf);
-          if (!csrfValid || requestedWith !== 'CronForge') {
-            sendErr(req, res, 403, 'CSRF_VALIDATION_FAILED', 'Invalid or missing CSRF protection token');
+          if (!keyRow || keyRow.revoked) {
+            sendErr(req, res, 401, 'INVALID_API_KEY', 'API key is invalid or revoked');
             return;
           }
+
+          const tierKey = keyRow.rateLimitTier as RateLimitTier;
+          const tier = TIER_RATE_LIMITS[tierKey] ?? TIER_RATE_LIMITS.standard;
+          const limit = await store.repos.operations.consumeRateLimit(
+            `key:${keyRow.id}`,
+            tier.maxRequests,
+            tier.windowMs
+          );
+          res.setHeader('X-RateLimit-Tier', keyRow.rateLimitTier);
+          res.setHeader('X-RateLimit-Remaining', String(limit.remaining));
+          if (!limit.allowed) {
+            sendErr(req, res, 429, 'API_KEY_RATE_LIMITED', `Rate limit exceeded for tier "${keyRow.rateLimitTier}"`);
+            return;
+          }
+
+          await store.repos.identity.touchApiKeyLastUsed(keyRow.id);
+
+          req.actor = {
+            type: 'api_key',
+            id: keyRow.id,
+            email: `apikey:${keyRow.name}`,
+            fullName: keyRow.name,
+            roleId: 'api_consumer',
+            permissions: new Set<Permission>(JSON.parse(keyRow.scopesJson) as Permission[]),
+          };
+          next();
+          return;
         }
-        req.actor = sessionActor;
-        next();
-        return;
-      }
-    }
 
-    // 3. Short-lived single-use SSE handshake ticket (GET only, strictly for EventSource stream paths)
-    const sseTicket = typeof req.query.ticket === 'string' ? req.query.ticket : undefined;
-    if (req.method === 'GET' && sseTicket && (req.path === '/api/v1/events/stream' || req.path.endsWith('/stream'))) {
-      const scope = req.path === '/api/v1/events/stream' ? 'events' : 'run_logs';
-      const runMatch = req.path.match(/^\/api\/v1\/runs\/([^/]+)\/stream$/);
-      const consumed = sseTickets.consume(sseTicket, scope, runMatch?.[1]);
-      if (consumed) {
-        req.actor = {
-          type: 'session',
-          id: consumed.userId,
-          email: consumed.email,
-          fullName: consumed.email,
-          roleId: consumed.roleId,
-          permissions: new Set<Permission>(consumed.permissions),
-        };
-        next();
-        return;
+        const sessionActor = await resolveSessionToken(raw, false);
+        if (sessionActor) {
+          req.actor = sessionActor;
+          next();
+          return;
+        }
       }
-    }
 
-    sendErr(req, res, 401, 'UNAUTHORIZED', 'Authentication required');
+      // 2. Session Cookie
+      if (cookies.cf_session) {
+        const sessionActor = await resolveSessionToken(cookies.cf_session, true);
+        if (sessionActor) {
+          // CSRF enforcement on all mutating cookie-authenticated requests
+          const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+          if (isMutating) {
+            const headerCsrf = String(req.headers['x-csrf-token'] ?? '');
+            const requestedWith = String(req.headers['x-requested-with'] ?? '');
+            const expectedCsrf = sessionActor.csrfToken ?? '';
+            const headerBuf = Buffer.from(headerCsrf, 'utf8');
+            const expectedBuf = Buffer.from(expectedCsrf, 'utf8');
+            const csrfValid =
+              headerBuf.length > 0 &&
+              headerBuf.length === expectedBuf.length &&
+              crypto.timingSafeEqual(headerBuf, expectedBuf);
+            if (!csrfValid || requestedWith !== 'CronForge') {
+              sendErr(req, res, 403, 'CSRF_VALIDATION_FAILED', 'Invalid or missing CSRF protection token');
+              return;
+            }
+          }
+          req.actor = sessionActor;
+          next();
+          return;
+        }
+      }
+
+      // 3. Short-lived single-use SSE handshake ticket (GET only, strictly for EventSource stream paths)
+      const sseTicket = typeof req.query.ticket === 'string' ? req.query.ticket : undefined;
+      if (req.method === 'GET' && sseTicket && (req.path === '/api/v1/events/stream' || req.path.endsWith('/stream'))) {
+        const scope = req.path === '/api/v1/events/stream' ? 'events' : 'run_logs';
+        const runMatch = req.path.match(/^\/api\/v1\/runs\/([^/]+)\/stream$/);
+        const consumed = await sseTickets.consume(sseTicket, scope, runMatch?.[1]);
+        if (consumed) {
+          req.actor = {
+            type: 'session',
+            id: consumed.userId,
+            email: consumed.email,
+            fullName: consumed.email,
+            roleId: consumed.roleId,
+            permissions: new Set<Permission>(consumed.permissions),
+          };
+          next();
+          return;
+        }
+      }
+
+      sendErr(req, res, 401, 'UNAUTHORIZED', 'Authentication required');
+    } catch (err) {
+      next(err);
+    }
   };
 
   const requirePermission = (permission: Permission) => {
@@ -503,31 +536,36 @@ export function createPlatform(options?: {
     };
   };
 
-  const issueSession = (req: Request, res: Response, userRow: { id: string; email: string; full_name: string; role_id: string }) => {
+  const issueSession = async (
+    req: Request,
+    res: Response,
+    userRow: { id: string; email: string; fullName: string; roleId: string }
+  ) => {
     const rawToken = generateSecureToken(32);
     const tokenHash = sha256Hex(rawToken);
     const csrfToken = generateSecureToken(24);
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+    const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 
-    store.db
-      .prepare('INSERT INTO sessions (token_hash, user_id, csrf_token, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
-      .run(tokenHash, userRow.id, csrfToken, now.toISOString(), expiresAt);
-    store.db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now.toISOString(), userRow.id);
+    await store.repos.identity.createSession({
+      tokenHash,
+      userId: userRow.id,
+      csrfToken,
+      createdAt: now,
+      expiresAt,
+    });
+    await store.repos.identity.touchLastLogin(userRow.id, now);
 
-    const role = store.db
-      .prepare('SELECT name, permissions_json FROM roles WHERE id = ?')
-      .get(userRow.role_id) as { name: string; permissions_json: string };
-
+    const roleRow = await store.repos.identity.getRoleById(userRow.roleId);
     setSessionCookie(req, res, rawToken);
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: userRow.id,
       actorEmail: userRow.email,
       action: 'AUTH_LOGIN',
       resourceType: 'session',
       resourceId: userRow.id,
-      details: { roleId: userRow.role_id },
+      details: { roleId: userRow.roleId },
       ipAddress: req.ip,
     });
 
@@ -535,10 +573,10 @@ export function createPlatform(options?: {
       user: {
         id: userRow.id,
         email: userRow.email,
-        fullName: userRow.full_name,
-        roleId: userRow.role_id,
-        roleName: role.name,
-        permissions: JSON.parse(role.permissions_json) as Permission[],
+        fullName: userRow.fullName,
+        roleId: userRow.roleId,
+        roleName: roleRow?.name ?? userRow.roleId,
+        permissions: roleRow ? (JSON.parse(roleRow.permissionsJson) as Permission[]) : [],
       },
       csrfToken,
       sessionToken: rawToken,
@@ -546,7 +584,7 @@ export function createPlatform(options?: {
   };
 
   // ==================== AUTH ROUTES ====================
-  app.post('/api/v1/auth/login', (req, res) => {
+  app.post('/api/v1/auth/login', async (req, res) => {
     const parsed = validateWithZod(loginSchema, req.body ?? {});
     if (!parsed.ok) {
       sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
@@ -556,28 +594,23 @@ export function createPlatform(options?: {
     const password = parsed.data.password;
 
     const loginKey = `login:${req.ip || '127.0.0.1'}:${email}`;
-    const loginLimit = ipRateLimiter.check(loginKey, 15, 5 * 60_000);
+    const loginLimit = await store.repos.operations.consumeRateLimit(loginKey, 15, 5 * 60_000);
     if (!loginLimit.allowed) {
       sendErr(req, res, 429, 'LOGIN_RATE_LIMITED', 'Too many login attempts. Please wait a few minutes and try again.');
       return;
     }
 
-    const user = store.db
-      .prepare('SELECT id, email, full_name, password_hash, role_id, active FROM users WHERE lower(email) = ?')
-      .get(email) as
-      | { id: string; email: string; full_name: string; password_hash: string; role_id: string; active: number }
-      | undefined;
-
-    if (!user || !user.active || !verifyPassword(password, user.password_hash)) {
+    const user = await store.repos.identity.getUserByEmail(email);
+    if (!user || !user.active || !verifyPassword(password, user.passwordHash)) {
       sendErr(req, res, 401, 'INVALID_CREDENTIALS', 'Invalid email or password');
       return;
     }
 
-    issueSession(req, res, user);
+    await issueSession(req, res, user);
   });
 
   // Demo quick-access role login (explicitly requested for Admin, Operator, Auditor preview)
-  app.post('/api/v1/auth/demo-login', (req, res) => {
+  app.post('/api/v1/auth/demo-login', async (req, res) => {
     if (process.env.NODE_ENV === 'production' && process.env.ALLOW_DEMO_LOGIN !== 'true') {
       sendErr(req, res, 403, 'DEMO_LOGIN_DISABLED', 'Demo quick-login is disabled in production');
       return;
@@ -593,41 +626,37 @@ export function createPlatform(options?: {
       auditor: 'auditor@cronforge.io',
     };
     const email = roleMap[parsed.data.role];
-    const user = store.db
-      .prepare('SELECT id, email, full_name, role_id, active FROM users WHERE email = ?')
-      .get(email) as { id: string; email: string; full_name: string; role_id: string; active: number } | undefined;
+    const user = await store.repos.identity.getUserByEmail(email);
 
     if (!user || !user.active) {
       sendErr(req, res, 404, 'USER_NOT_FOUND', 'Demo account not found');
       return;
     }
-    issueSession(req, res, user);
+    await issueSession(req, res, user);
   });
 
-  app.get('/api/v1/auth/me', authenticate, (req, res) => {
+  app.get('/api/v1/auth/me', authenticate, async (req, res) => {
     const actor = req.actor!;
-    const role = store.db
-      .prepare('SELECT name FROM roles WHERE id = ?')
-      .get(actor.roleId) as { name: string } | undefined;
+    const roleRow = await store.repos.identity.getRoleById(actor.roleId);
     sendOk(req, res, {
       user: {
         id: actor.id,
         email: actor.email,
         fullName: actor.fullName,
         roleId: actor.roleId,
-        roleName: role?.name ?? actor.roleId,
+        roleName: roleRow?.name ?? actor.roleId,
         permissions: Array.from(actor.permissions),
       },
       csrfToken: actor.csrfToken ?? null,
     });
   });
 
-  app.post('/api/v1/auth/logout', authenticate, (req, res) => {
+  app.post('/api/v1/auth/logout', authenticate, async (req, res) => {
     const cookies = parseCookies(req.headers.cookie);
     const authHeader = req.headers.authorization;
     const raw = cookies.cf_session || (authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '');
     if (raw) {
-      store.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256Hex(raw));
+      await store.repos.identity.deleteSession(sha256Hex(raw));
     }
     clearSessionCookie(req, res);
     sendOk(req, res, { loggedOut: true });
@@ -647,6 +676,10 @@ export function createPlatform(options?: {
   registerFleetUpdateRoutes(app, { store, agentTransport, authenticateAgent }, routeHelpers);
   registerMigrationsTelemetryAndXcomRoutes(app, { store, xcom, telemetry }, routeHelpers);
   registerHighScaleRoutes(app, { store, garage, logBatcher, jetstream, executor }, routeHelpers);
+
+  // Guaranteed JSON 404 for unknown /api/* routes (prevents Vite/SPA HTML fallback) and global Express 5 error handler
+  app.all('/api/{*splat}', apiNotFoundHandler);
+  app.use(apiErrorHandler);
 
   return {
     app,
@@ -669,13 +702,13 @@ export function createPlatform(options?: {
     resultDelivery,
     executor,
     scheduler,
-    close: () => {
-      scheduler.stop();
+    close: async () => {
+      await scheduler.stop();
       executor.shutdown();
-      void logBatcher.close();
-      void jetstream.close();
-      void agentTransport.close();
-      store.adapter.close();
+      await logBatcher.close();
+      await jetstream.close();
+      await agentTransport.close();
+      await store.close();
     },
   };
 }

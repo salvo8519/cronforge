@@ -873,7 +873,7 @@
     "/api/v1/health": {
       "get": {
         "summary": "Control Plane health, DB dialect, HA leader & scheduler status",
-        "description": "Public health probe (no authentication required). Ideal first test to confirm the Control Plane is online and inspect active SQLite/PostgreSQL dialect, Rust/Node execution backend, HA cluster leader lease, and uptime.",
+        "description": "Public health probe (no authentication required). Ideal first test to confirm the Control Plane is online and inspect PostgreSQL 18 driver (PGlite or server), applied migrations, Rust/Node execution backend, HA cluster leader lease, and uptime.",
         "tags": [
           "System"
         ],
@@ -891,7 +891,11 @@
                   "data": {
                     "status": "healthy",
                     "role": "all",
-                    "dialect": "sqlite",
+                    "dialect": "postgres",
+                    "driver": "pglite",
+                    "serverVersion": "18.7",
+                    "appliedMigrations": 2,
+                    "dbLatencyMs": 3,
                     "executionBackend": "node",
                     "schedulerEnabled": true,
                     "isClusterLeader": true,
@@ -2482,7 +2486,7 @@
     },
     "/api/v1/security/migrations": {
       "get": {
-        "summary": "Inspect applied SQLite/PostgreSQL schema migrations and SHA-256 checksums",
+        "summary": "Inspect applied PostgreSQL 18 schema migrations and SHA-256 checksums",
         "tags": [
           "High-Scale"
         ],

@@ -1,0 +1,22 @@
+{
+  "status": 200,
+  "shape": {
+    "api_version": "string",
+    "data": [
+      {
+        "changeNote": "string",
+        "createdAt": "string",
+        "createdBy": "string",
+        "id": "string",
+        "jobId": "string",
+        "scriptBody": "string",
+        "scriptSha256": "string",
+        "version": "number"
+      }
+    ],
+    "error": "null",
+    "request_id": "string",
+    "success": "boolean",
+    "timestamp": "string"
+  }
+}

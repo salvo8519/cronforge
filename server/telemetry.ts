@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { ControlPlaneDb } from './db.js';
+import { logger } from './logger.js';
 import { assertSafeOutboundUrl } from './security.js';
 import type { TelemetryConfig, TraceSpanRecord } from './types.js';
 
@@ -35,7 +36,9 @@ export function formatTraceparent(traceId: string, spanId: string, sampled = tru
   return `00-${traceId}-${spanId}-${sampled ? '01' : '00'}`;
 }
 
-export function parseTraceparent(header?: string | null): { traceId: string; parentSpanId: string; sampled: boolean } | null {
+export function parseTraceparent(
+  header?: string | null
+): { traceId: string; parentSpanId: string; sampled: boolean } | null {
   if (!header) return null;
   const trimmed = header.trim().toLowerCase();
   const match = trimmed.match(/^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/);
@@ -47,35 +50,54 @@ export function parseTraceparent(header?: string | null): { traceId: string; par
   return { traceId, parentSpanId, sampled };
 }
 
+function normalizeConfig(raw: Partial<TelemetryConfig>): TelemetryConfig {
+  return {
+    enabled: Boolean(raw.enabled),
+    serviceName: raw.serviceName?.trim() || DEFAULT_TELEMETRY_CONFIG.serviceName,
+    otlpEndpoint: raw.otlpEndpoint?.trim() || '',
+    sampleRate:
+      typeof raw.sampleRate === 'number' && Number.isFinite(raw.sampleRate)
+        ? Math.max(0, Math.min(1, raw.sampleRate))
+        : 1.0,
+    propagateTraceContext: raw.propagateTraceContext !== false,
+    headers: raw.headers && typeof raw.headers === 'object' ? { ...raw.headers } : {},
+  };
+}
+
 /**
  * Lightweight OpenTelemetry & W3C Trace Context manager.
  * Propagates `traceparent` across API -> Job Runs -> Native Connectors -> Remote Agents,
  * maintains an in-memory ring buffer for UI inspection, and exports standard OTLP/HTTP JSON spans.
+ * Caches telemetry configuration in memory after init()/updateConfig() so HTTP hot-path middleware
+ * stays synchronous with zero per-request DB overhead.
  */
 export class TelemetryService {
   private recentSpans: TraceSpanRecord[] = [];
   private exportedCount = 0;
   private lastExportError: string | null = null;
+  private cachedConfig: TelemetryConfig = { ...DEFAULT_TELEMETRY_CONFIG, headers: {} };
 
   constructor(private readonly store: ControlPlaneDb) {}
 
+  public async init(): Promise<TelemetryConfig> {
+    const raw = await this.store.getSetting<Partial<TelemetryConfig>>('telemetry_config', DEFAULT_TELEMETRY_CONFIG);
+    this.cachedConfig = normalizeConfig(raw);
+    return this.getConfig();
+  }
+
   public getConfig(): TelemetryConfig {
-    const raw = this.store.getSetting<Partial<TelemetryConfig>>('telemetry_config', DEFAULT_TELEMETRY_CONFIG);
     return {
-      enabled: Boolean(raw.enabled),
-      serviceName: raw.serviceName?.trim() || DEFAULT_TELEMETRY_CONFIG.serviceName,
-      otlpEndpoint: raw.otlpEndpoint?.trim() || '',
-      sampleRate:
-        typeof raw.sampleRate === 'number' && Number.isFinite(raw.sampleRate)
-          ? Math.max(0, Math.min(1, raw.sampleRate))
-          : 1.0,
-      propagateTraceContext: raw.propagateTraceContext !== false,
-      headers: raw.headers && typeof raw.headers === 'object' ? raw.headers : {},
+      ...this.cachedConfig,
+      headers: { ...this.cachedConfig.headers },
     };
   }
 
-  public updateConfig(next: Partial<TelemetryConfig>): TelemetryConfig {
-    const current = this.getConfig();
+  public async refreshConfig(): Promise<TelemetryConfig> {
+    return this.init();
+  }
+
+  public async updateConfig(next: Partial<TelemetryConfig>): Promise<TelemetryConfig> {
+    const current = await this.init();
     const merged: TelemetryConfig = {
       enabled: next.enabled !== undefined ? Boolean(next.enabled) : current.enabled,
       serviceName: next.serviceName?.trim() || current.serviceName,
@@ -84,10 +106,11 @@ export class TelemetryService {
         next.sampleRate !== undefined ? Math.max(0, Math.min(1, Number(next.sampleRate))) : current.sampleRate,
       propagateTraceContext:
         next.propagateTraceContext !== undefined ? Boolean(next.propagateTraceContext) : current.propagateTraceContext,
-      headers: next.headers !== undefined ? next.headers : current.headers,
+      headers: next.headers !== undefined ? { ...next.headers } : { ...current.headers },
     };
-    this.store.setSetting('telemetry_config', merged);
-    return merged;
+    await this.store.setSetting('telemetry_config', merged);
+    this.cachedConfig = merged;
+    return this.getConfig();
   }
 
   public getStatus(): {
@@ -109,8 +132,9 @@ export class TelemetryService {
   }
 
   public createChildContext(parentTraceId?: string | null, parentSpanId?: string | null): W3CTraceContext {
-    const cfg = this.getConfig();
-    const traceId = parentTraceId && /^[0-9a-f]{32}$/i.test(parentTraceId) ? parentTraceId.toLowerCase() : generateTraceId();
+    const cfg = this.cachedConfig;
+    const traceId =
+      parentTraceId && /^[0-9a-f]{32}$/i.test(parentTraceId) ? parentTraceId.toLowerCase() : generateTraceId();
     const spanId = generateSpanId();
     const sampled = cfg.sampleRate >= 1 || Math.random() < cfg.sampleRate;
     return {
@@ -126,7 +150,7 @@ export class TelemetryService {
     return (req: Request, res: Response, next: NextFunction): void => {
       const incomingHeader = typeof req.headers.traceparent === 'string' ? req.headers.traceparent : undefined;
       const parsed = parseTraceparent(incomingHeader);
-      const cfg = this.getConfig();
+      const cfg = this.cachedConfig;
       const traceId = parsed?.traceId ?? generateTraceId();
       const spanId = generateSpanId();
       const parentSpanId = parsed?.parentSpanId ?? null;
@@ -171,14 +195,22 @@ export class TelemetryService {
       this.recentSpans.length = MAX_RECENT_SPANS;
     }
 
-    const cfg = this.getConfig();
+    const cfg = this.cachedConfig;
     if (cfg.enabled && cfg.otlpEndpoint) {
-      void this.exportSpansOtlp([span], cfg).catch(() => {});
+      void this.exportSpansOtlp([span], cfg).catch((err) => {
+        logger.debug({ err }, 'Async OTLP span export failed');
+      });
     }
   }
 
-  public async sendTestSpan(): Promise<{ ok: boolean; traceId: string; spanId: string; exported: boolean; message: string }> {
-    const cfg = this.getConfig();
+  public async sendTestSpan(): Promise<{
+    ok: boolean;
+    traceId: string;
+    spanId: string;
+    exported: boolean;
+    message: string;
+  }> {
+    const cfg = await this.init();
     const ctx = this.createChildContext();
     const span: TraceSpanRecord = {
       traceId: ctx.traceId,

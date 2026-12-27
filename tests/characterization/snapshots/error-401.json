@@ -1,0 +1,14 @@
+{
+  "status": 401,
+  "body": {
+    "api_version": "v1",
+    "data": null,
+    "error": {
+      "code": "UNAUTHORIZED",
+      "message": "Authentication required"
+    },
+    "request_id": "<request_id>",
+    "success": false,
+    "timestamp": "<timestamp>"
+  }
+}

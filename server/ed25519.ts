@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
-import type { Request } from 'express';
 import type { TLSSocket } from 'node:tls';
+import type { Request } from 'express';
 import type { ControlPlaneDb } from './db.js';
 import type { KmsService } from './kms.js';
+import { logger } from './logger.js';
 import type { AgentMtlsPolicyConfig, AgentSigningKeyInfo } from './types.js';
 
 interface StoredEd25519Keypair {
@@ -76,7 +77,7 @@ export function extractClientCertFingerprint(
         }
       }
     } catch {
-      // ignore non-TLS socket error
+      // Non-TLS socket does not carry a peer certificate
     }
   }
 
@@ -108,7 +109,12 @@ export class Ed25519ReleaseSigner {
     private readonly kms: KmsService
   ) {}
 
-  private ensureKeypairLoaded(): { privateKey: crypto.KeyObject; info: AgentSigningKeyInfo } {
+  public async init(): Promise<AgentSigningKeyInfo> {
+    const loaded = await this.ensureKeypairLoaded();
+    return loaded.info;
+  }
+
+  private async ensureKeypairLoaded(): Promise<{ privateKey: crypto.KeyObject; info: AgentSigningKeyInfo }> {
     if (this.cachedPrivateKey && this.cachedInfo) {
       return { privateKey: this.cachedPrivateKey, info: this.cachedInfo };
     }
@@ -133,10 +139,10 @@ export class Ed25519ReleaseSigner {
       return { privateKey, info };
     }
 
-    const stored = this.store.getSetting<StoredEd25519Keypair | null>('agent_ed25519_keypair', null);
+    const stored = await this.store.getSetting<StoredEd25519Keypair | null>('agent_ed25519_keypair', null);
     if (stored?.privateKeyCiphertext && stored?.publicKeyPem) {
       try {
-        const privPem = this.kms.decrypt(stored.privateKeyCiphertext);
+        const privPem = await this.kms.decrypt(stored.privateKeyCiphertext);
         const privateKey = crypto.createPrivateKey(privPem);
         const info: AgentSigningKeyInfo = {
           publicKeyId: stored.publicKeyId || computePublicKeyId(stored.publicKeyPem),
@@ -148,21 +154,28 @@ export class Ed25519ReleaseSigner {
         this.cachedPrivateKey = privateKey;
         this.cachedInfo = info;
         return { privateKey, info };
-      } catch {
-        // Ephemeral dev KMS key changed across restarts -> regenerate cleanly
+      } catch (err) {
+        if (this.store.kmsConfig.isEphemeralDevKey && process.env.NODE_ENV !== 'production') {
+          logger.info(
+            { reason: err instanceof Error ? err.message : String(err) },
+            'Stored Ed25519 signing key did not match current dev KMS key; regenerating'
+          );
+        } else {
+          logger.warn({ err }, 'Stored Ed25519 signing key could not be decrypted with current KMS key; regenerating');
+        }
       }
     }
 
     return this.generateAndStoreKeypair();
   }
 
-  private generateAndStoreKeypair(): { privateKey: crypto.KeyObject; info: AgentSigningKeyInfo } {
+  private async generateAndStoreKeypair(): Promise<{ privateKey: crypto.KeyObject; info: AgentSigningKeyInfo }> {
     const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
     const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
     const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
     const publicKeyId = computePublicKeyId(publicKeyPem);
     const createdAt = new Date().toISOString();
-    const { ciphertext } = this.kms.encrypt(privateKeyPem);
+    const { ciphertext } = await this.kms.encrypt(privateKeyPem);
 
     const record: StoredEd25519Keypair = {
       publicKeyId,
@@ -170,7 +183,7 @@ export class Ed25519ReleaseSigner {
       privateKeyCiphertext: ciphertext,
       createdAt,
     };
-    this.store.setSetting('agent_ed25519_keypair', record);
+    await this.store.setSetting('agent_ed25519_keypair', record);
 
     const info: AgentSigningKeyInfo = {
       publicKeyId,
@@ -184,12 +197,12 @@ export class Ed25519ReleaseSigner {
     return { privateKey, info };
   }
 
-  public getPublicKeyInfo(): AgentSigningKeyInfo {
-    return this.ensureKeypairLoaded().info;
+  public async getPublicKeyInfo(): Promise<AgentSigningKeyInfo> {
+    return (await this.ensureKeypairLoaded()).info;
   }
 
-  public signCanonicalPayload(canonical: string): { signatureBase64: string; publicKeyId: string } {
-    const { privateKey, info } = this.ensureKeypairLoaded();
+  public async signCanonicalPayload(canonical: string): Promise<{ signatureBase64: string; publicKeyId: string }> {
+    const { privateKey, info } = await this.ensureKeypairLoaded();
     const sig = crypto.sign(null, Buffer.from(canonical, 'utf8'), privateKey);
     return {
       signatureBase64: sig.toString('base64'),
@@ -197,12 +210,12 @@ export class Ed25519ReleaseSigner {
     };
   }
 
-  public verifySignature(canonical: string, signatureBase64: string): boolean {
-    const { info } = this.ensureKeypairLoaded();
+  public async verifySignature(canonical: string, signatureBase64: string): Promise<boolean> {
+    const { info } = await this.ensureKeypairLoaded();
     return verifyEd25519SignatureOffline(canonical, signatureBase64, info.publicKeyPem);
   }
 
-  public rotateKeypair(): AgentSigningKeyInfo {
+  public async rotateKeypair(): Promise<AgentSigningKeyInfo> {
     if (process.env.CRONFORGE_RELEASE_SIGNING_PRIVATE_KEY_PEM?.trim()) {
       throw new Error(
         'Cannot rotate Ed25519 signing key while CRONFORGE_RELEASE_SIGNING_PRIVATE_KEY_PEM is injected externally via environment'
@@ -210,6 +223,6 @@ export class Ed25519ReleaseSigner {
     }
     this.cachedPrivateKey = null;
     this.cachedInfo = null;
-    return this.generateAndStoreKeypair().info;
+    return (await this.generateAndStoreKeypair()).info;
   }
 }

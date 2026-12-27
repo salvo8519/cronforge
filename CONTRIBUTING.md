@@ -8,19 +8,19 @@ the commands and rules for automated work on this repository. This guide is for 
 ## Local Development Setup
 
 1. Fork the repository on GitHub and clone your fork.
-2. Copy `.env.example` to `.env` (never commit `.env` or local SQLite database files).
+2. Copy `.env.example` to `.env` (never commit `.env` or local `data/` database directories).
 3. Install dependencies:
    ```bash
-   npm install
+   npm ci
    ```
-4. Start the development server:
+4. Start the development server (runs embedded PostgreSQL 18 via PGlite in `./data/pg18`):
    ```bash
-   npm run dev
+   npm run dev   # or: make dev
    ```
 
 ## Engineering & Security Standards
 
-- **TypeScript Strictness**: All changes must pass `npm run lint` (`tsc --noEmit`) with zero errors.
+- **TypeScript Strictness & Architecture Guardrails**: All changes must pass `npm run lint` (`tsc --noEmit` and `check-architecture.mjs --strict-pg`) with zero errors.
 - **Automated Tests**: Add or update tests under `tests/` for any bug fix, new API route, or security hardening change. Run `npm test` before opening a Pull Request.
 - **Security by Default**:
   - Never hardcode credentials, tokens, or secrets in source code or config files.
@@ -34,8 +34,8 @@ the commands and rules for automated work on this repository. This guide is for 
 - [ ] `npm run lint` passes with zero errors.
 - [ ] `npm test` passes 100%.
 - [ ] `npm run build` completes cleanly.
-- [ ] No `.env`, SQLite `.db` files, personal screenshots, or local artifacts are committed. The product screenshot at `docs/assets/showcase.png` is the exception and follows the rule in [AGENTS.md](./AGENTS.md#showcase-image).
-- [ ] `README.md` or `.env.example` is updated if new options or endpoints were introduced.
+- [ ] No `.env`, `data/`, `.db` files, personal screenshots, or local artifacts are committed. The product screenshot at `docs/assets/showcase.png` is the exception and follows the rule in [AGENTS.md](./AGENTS.md#showcase-image).
+- [ ] `README.md`, `README.it.md`, or `.env.example` is updated (and `npm run docs:sync` run) if new options, migrations, or endpoints were introduced.
 
 ## Licensing of Contributions (CLA)
 

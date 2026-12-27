@@ -1,0 +1,23 @@
+{
+  "status": 200,
+  "shape": {
+    "api_version": "string",
+    "data": {
+      "csrfToken": "null",
+      "user": {
+        "email": "string",
+        "fullName": "string",
+        "id": "string",
+        "permissions": [
+          "string"
+        ],
+        "roleId": "string",
+        "roleName": "string"
+      }
+    },
+    "error": "null",
+    "request_id": "string",
+    "success": "boolean",
+    "timestamp": "string"
+  }
+}

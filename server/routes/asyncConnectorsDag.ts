@@ -12,15 +12,15 @@ import {
   dagDependencySchema,
   dispatchJobSchema,
   resultAckSchema,
+  routeParam,
   sseTicketSchema,
   stateTransitionRuleCreateSchema,
   testConnectorSchema,
   validateWithZod,
-  routeParam,
 } from '../validation.js';
 
 export interface RouteHelpers {
-  authenticate: (req: Request, res: Response, next: NextFunction) => void;
+  authenticate: (req: Request, res: Response, next: NextFunction) => void | Promise<void>;
   requirePermission: (perm: Permission) => (req: Request, res: Response, next: NextFunction) => void;
   sendOk: <T>(req: Request, res: Response, data: T, meta?: Record<string, unknown>, status?: number) => void;
   sendErr: (req: Request, res: Response, status: number, code: string, message: string, details?: unknown) => void;
@@ -40,14 +40,14 @@ export function registerAsyncConnectorsAndDagRoutes(
   const { store, executor, dag, sseTickets, resultDelivery } = deps;
 
   // ==================== SSE SINGLE-USE HANDSHAKE TICKETS (30s TTL) ====================
-  app.post('/api/v1/events/ticket', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
+  app.post('/api/v1/events/ticket', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
     const parsed = validateWithZod(sseTicketSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
     const actor = req.actor!;
-    const issued = sseTickets.issue({
+    const issued = await sseTickets.issue({
       userId: actor.id,
       email: actor.email,
       roleId: actor.roleId,
@@ -70,9 +70,9 @@ export function registerAsyncConnectorsAndDagRoutes(
     const idempotencyKey = (parsed.data.idempotencyKey || headerIdem || '').slice(0, 128) || null;
 
     if (idempotencyKey) {
-      const existingRunId = resultDelivery.findIdempotentRunId(routeParam(req, 'jobId'), idempotencyKey);
+      const existingRunId = await resultDelivery.findIdempotentRunId(routeParam(req, 'jobId'), idempotencyKey);
       if (existingRunId) {
-        const existingRun = executor.getRunById(existingRunId);
+        const existingRun = await executor.getRunById(existingRunId);
         if (existingRun) {
           res.setHeader('X-Idempotent-Replay', 'true');
           h.sendOk(
@@ -132,7 +132,7 @@ export function registerAsyncConnectorsAndDagRoutes(
         parentSpanId: req.traceContext?.spanId,
       });
 
-      resultDelivery.registerPendingResult({
+      await resultDelivery.registerPendingResult({
         runId: run.id,
         jobId: run.jobId,
         correlationId: run.correlationId,
@@ -142,7 +142,7 @@ export function registerAsyncConnectorsAndDagRoutes(
         includeOutputInCallback: Boolean(parsed.data.includeOutputInCallback),
       });
 
-      store.appendAudit({
+      await store.appendAudit({
         actorId: req.actor!.id,
         actorEmail: req.actor!.email,
         action: 'JOB_ASYNC_DISPATCHED',
@@ -192,8 +192,8 @@ export function registerAsyncConnectorsAndDagRoutes(
     }
   });
 
-  app.get('/api/v1/runs/:runId/status', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
-    const run = executor.getRunById(routeParam(req, 'runId'));
+  app.get('/api/v1/runs/:runId/status', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
+    const run = await executor.getRunById(routeParam(req, 'runId'));
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
@@ -259,13 +259,14 @@ export function registerAsyncConnectorsAndDagRoutes(
       return;
     }
 
-    const mounts = executor.resolveAllowedMounts(allowedMountIds ?? []).map((m) => ({
+    const resolvedMounts = await executor.resolveAllowedMounts(allowedMountIds ?? []);
+    const mounts = resolvedMounts.map((m) => ({
       hostPath: m.hostPath,
       containerPath: m.containerPath,
       accessMode: m.accessMode,
     }));
 
-    const { envMap, redactList } = executor.resolveSecretsForKeys(secretKeys ?? [], jobId ?? null);
+    const { envMap, redactList } = await executor.resolveSecretsForKeys(secretKeys ?? [], jobId ?? null);
     const mergedEnv = { ...envMap, ...(envOverrides ?? {}) };
 
     const rawResult = await testConnectorConnection({
@@ -281,7 +282,7 @@ export function registerAsyncConnectorsAndDagRoutes(
       details: scrubConnectorOutput(rawResult.details, redactList) as Record<string, unknown>,
     };
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'CONNECTOR_CONNECTION_TESTED',
@@ -295,18 +296,18 @@ export function registerAsyncConnectorsAndDagRoutes(
   });
 
   // ==================== WORKFLOW DAG ORCHESTRATION ROUTES ====================
-  app.get('/api/v1/dag/graph', h.authenticate, h.requirePermission('jobs:read'), (req, res) => {
-    h.sendOk(req, res, dag.getGraphSnapshot());
+  app.get('/api/v1/dag/graph', h.authenticate, h.requirePermission('jobs:read'), async (req, res) => {
+    h.sendOk(req, res, await dag.getGraphSnapshot());
   });
 
-  app.post('/api/v1/dag/dependencies', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
+  app.post('/api/v1/dag/dependencies', h.authenticate, h.requirePermission('jobs:write'), async (req, res) => {
     const parsed = validateWithZod(dagDependencySchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
     try {
-      const dep = dag.addDependency({
+      const dep = await dag.addDependency({
         parentJobId: parsed.data.parentJobId,
         childJobId: parsed.data.childJobId,
         condition: parsed.data.condition,
@@ -319,8 +320,8 @@ export function registerAsyncConnectorsAndDagRoutes(
     }
   });
 
-  app.delete('/api/v1/dag/dependencies/:depId', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
-    const deleted = dag.removeDependency(routeParam(req, 'depId'), {
+  app.delete('/api/v1/dag/dependencies/:depId', h.authenticate, h.requirePermission('jobs:write'), async (req, res) => {
+    const deleted = await dag.removeDependency(routeParam(req, 'depId'), {
       id: req.actor!.id,
       email: req.actor!.email,
       ip: req.ip,
@@ -333,14 +334,14 @@ export function registerAsyncConnectorsAndDagRoutes(
   });
 
   // ==================== PROTECTED ASYNC RESULT PULL, ACK & CLAIM-CHECK ARTIFACTS ====================
-  app.get('/api/v1/runs/:runId/result', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
-    const run = executor.getRunById(routeParam(req, 'runId'));
+  app.get('/api/v1/runs/:runId/result', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
+    const run = await executor.getRunById(routeParam(req, 'runId'));
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
     }
     const includePresigned = req.query.presign === '1' || req.query.presign === 'true';
-    const envelope = resultDelivery.buildResultEnvelope(run, { includePresigned, incrementFetch: true });
+    const envelope = await resultDelivery.buildResultEnvelope(run, { includePresigned, incrementFetch: true });
     if (!envelope) {
       h.sendErr(req, res, 404, 'RESULT_NOT_FOUND', 'Result record not found');
       return;
@@ -363,7 +364,7 @@ export function registerAsyncConnectorsAndDagRoutes(
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
-    const run = executor.getRunById(routeParam(req, 'runId'));
+    const run = await executor.getRunById(routeParam(req, 'runId'));
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
@@ -385,19 +386,19 @@ export function registerAsyncConnectorsAndDagRoutes(
     });
   });
 
-  app.get('/api/v1/async/results/by-correlation/:correlationId', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
-    const runId = resultDelivery.findLatestRunIdByCorrelation(routeParam(req, 'correlationId'));
+  app.get('/api/v1/async/results/by-correlation/:correlationId', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
+    const runId = await resultDelivery.findLatestRunIdByCorrelation(routeParam(req, 'correlationId'));
     if (!runId) {
       h.sendErr(req, res, 404, 'NOT_FOUND', `No async run found for correlationId "${routeParam(req, 'correlationId')}"`);
       return;
     }
-    const run = executor.getRunById(runId);
+    const run = await executor.getRunById(runId);
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
     }
     const includePresigned = req.query.presign === '1' || req.query.presign === 'true';
-    const envelope = resultDelivery.buildResultEnvelope(run, { includePresigned, incrementFetch: true });
+    const envelope = await resultDelivery.buildResultEnvelope(run, { includePresigned, incrementFetch: true });
     if (!envelope) {
       h.sendErr(req, res, 404, 'RESULT_NOT_FOUND', 'Result record not found');
       return;
@@ -407,14 +408,14 @@ export function registerAsyncConnectorsAndDagRoutes(
     h.sendOk(req, res, envelope, undefined, status);
   });
 
-  app.get('/api/v1/runs/:runId/artifacts', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
-    const run = executor.getRunById(routeParam(req, 'runId'));
+  app.get('/api/v1/runs/:runId/artifacts', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
+    const run = await executor.getRunById(routeParam(req, 'runId'));
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
     }
     const includePresigned = req.query.presign === '1' || req.query.presign === 'true';
-    h.sendOk(req, res, resultDelivery.listArtifactDescriptors(run.id, includePresigned));
+    h.sendOk(req, res, await resultDelivery.listArtifactDescriptors(run.id, includePresigned));
   });
 
   app.post('/api/v1/runs/:runId/artifacts', h.authenticate, h.requirePermission('jobs:run'), async (req, res) => {
@@ -423,7 +424,7 @@ export function registerAsyncConnectorsAndDagRoutes(
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
-    const run = executor.getRunById(routeParam(req, 'runId'));
+    const run = await executor.getRunById(routeParam(req, 'runId'));
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
@@ -498,26 +499,27 @@ export function registerAsyncConnectorsAndDagRoutes(
   });
 
   // ==================== TRANSACTIONAL OUTBOX & STATE-TRANSITION ACTION RULES ====================
-  app.get('/api/v1/events/outbox', h.authenticate, h.requirePermission('runs:read'), (req, res) => {
+  app.get('/api/v1/events/outbox', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
     const limit = Number(req.query.limit ?? 50) || 50;
     const eventType = typeof req.query.eventType === 'string' && req.query.eventType.trim() ? req.query.eventType.trim() : undefined;
-    h.sendOk(req, res, {
-      sinks: resultDelivery.getEventSinksStatus(),
-      events: resultDelivery.listOutboxEvents(limit, eventType),
-    });
+    const [sinks, events] = await Promise.all([
+      resultDelivery.getEventSinksStatus(),
+      resultDelivery.listOutboxEvents(limit, eventType),
+    ]);
+    h.sendOk(req, res, { sinks, events });
   });
 
-  app.get('/api/v1/events/rules', h.authenticate, h.requirePermission('jobs:read'), (req, res) => {
-    h.sendOk(req, res, resultDelivery.listRules());
+  app.get('/api/v1/events/rules', h.authenticate, h.requirePermission('jobs:read'), async (req, res) => {
+    h.sendOk(req, res, await resultDelivery.listRules());
   });
 
-  app.post('/api/v1/events/rules', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
+  app.post('/api/v1/events/rules', h.authenticate, h.requirePermission('jobs:write'), async (req, res) => {
     const parsed = validateWithZod(stateTransitionRuleCreateSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
-    const rule = resultDelivery.createRule({
+    const rule = await resultDelivery.createRule({
       name: parsed.data.name,
       enabled: parsed.data.enabled,
       eventType: parsed.data.eventType,
@@ -527,7 +529,7 @@ export function registerAsyncConnectorsAndDagRoutes(
       actionType: parsed.data.actionType,
       actionConfig: parsed.data.actionConfig,
     });
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'STATE_RULE_CREATED',
@@ -539,13 +541,13 @@ export function registerAsyncConnectorsAndDagRoutes(
     h.sendOk(req, res, rule, undefined, 201);
   });
 
-  app.delete('/api/v1/events/rules/:ruleId', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
-    const deleted = resultDelivery.deleteRule(routeParam(req, 'ruleId'));
+  app.delete('/api/v1/events/rules/:ruleId', h.authenticate, h.requirePermission('jobs:write'), async (req, res) => {
+    const deleted = await resultDelivery.deleteRule(routeParam(req, 'ruleId'));
     if (!deleted) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'State transition rule not found');
       return;
     }
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'STATE_RULE_DELETED',

@@ -11,7 +11,7 @@ sequenceDiagram
   autonumber
   participant Ext as Client Esterno (ERP / API)
   participant CP as CronForge Control Plane
-  participant DB as SQLite WAL / PostgreSQL 16
+  participant DB as PostgreSQL 18 (PGlite / Server)
   participant S3 as Deuxfleurs Garage S3 (Claim-Check)
   participant Bus as EventSink Pluggabile (NATS Nativo / Kafka Ready)
 
@@ -116,7 +116,7 @@ Invece di inserire file CSV, PDF o export Parquet da decine di megabyte dentro r
 
 ## 3. Transactional Outbox e Azioni Reattive sui Cambi di Stato
 
-Ogni transizione rilevante (`run.queued`, `run.started`, `run.succeeded`, `run.failed`, `result.ready`, `result.consumed`, `result.expired`, `artifact.stored`) viene salvata nel **Transactional Outbox (`state_outbox_events`)** nello stesso database SQLite/PostgreSQL dello stato del job, eliminando il rischio di incoerenze da dual-write.
+Ogni transizione rilevante (`run.queued`, `run.started`, `run.succeeded`, `run.failed`, `result.ready`, `result.consumed`, `result.expired`, `artifact.stored`) viene salvata nel **Transactional Outbox (`state_outbox_events`)** nello stesso database PostgreSQL 18 dello stato del job, eliminando il rischio di incoerenze da dual-write.
 
 ### Regole Dichiarative di Transizione Stato (`/api/v1/events/rules`)
 
@@ -134,7 +134,7 @@ Una scelta architetturale precisa di CronForge è **non imporre mai Apache Kafka
 
 ```mermaid
 flowchart LR
-  OUTBOX[("Transactional Outbox<br/>state_outbox_events<br/>(SQLite / PostgreSQL 16)")] --> ENGINE["ResultDeliveryService<br/>Dispatcher Eventi"]
+  OUTBOX[("Transactional Outbox<br/>state_outbox_events<br/>(PostgreSQL 18)")] --> ENGINE["ResultDeliveryService<br/>Dispatcher Eventi"]
   ENGINE --> RULES["Regole Interne su Cambi di Stato<br/>TRIGGER_JOB · WEBHOOK_PUSH · AUDIT_NOTE"]
   ENGINE --> IFACE["Interfaccia EventSink Pluggabile<br/>(server/resultDelivery.ts)"]
   IFACE --> NATS["NatsJetStreamEventSink<br/>Nativo · Zero Infra Extra in HA<br/>Subject: cronforge.events.&lt;type&gt;"]
@@ -147,7 +147,7 @@ flowchart LR
 |---|---|---|
 | **Impronta Operativa** | Singolo binario da ~20 MB; già usato da CronForge per la flotta Remote Agent HA e il fan-out SSE multi-pod. | **Zero dipendenza rigida** — nessun cluster JVM/KRaft obbligatorio né client npm pesante nel bundle base. |
 | **Attivazione** | Automatica quando `NATS_URL` è configurato. | Attivazione immediata tramite `KAFKA_REST_PROXY_URL` + `KAFKA_TOPIC_PREFIX` (compatibile con Confluent REST Proxy e Redpanda Pandaproxy). |
-| **Garanzia di Consegna** | Supportata dal Transactional Outbox `state_outbox_events` (at-least-once con ID univoci per consumer idempotenti). | Stesso Transactional Outbox `state_outbox_events` — facilmente estendibile con Debezium CDC su PostgreSQL 16 in contesti ad altissimo volume. |
+| **Garanzia di Consegna** | Supportata dal Transactional Outbox `state_outbox_events` (at-least-once con ID univoci per consumer idempotenti). | Stesso Transactional Outbox `state_outbox_events` — facilmente estendibile con Debezium CDC su PostgreSQL 18 in contesti ad altissimo volume. |
 | **Visibilità Runtime** | Stato live esposto su `GET /api/v1/events/outbox` (`sinks[]` segnala `hardDependency: false`). | Stato live esposto su `GET /api/v1/events/outbox` (`kafka-adapter`). |
 
 !!! tip "Verifica Live in Scalar OpenAPI 3.1"

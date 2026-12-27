@@ -102,7 +102,7 @@ set -euo pipefail
 RES_DIR="$(cd "$(dirname "$0")/../Resources" && pwd)"
 DATA_DIR="$HOME/Library/Application Support/CronForge"
 mkdir -p "$DATA_DIR"
-export CRONFORGE_DB_PATH="$DATA_DIR/cronforge.db"
+export CRONFORGE_DATA_DIR="$DATA_DIR/pg18"
 export CRONFORGE_ENV_FILE="$DATA_DIR/cronforge.env"
 export PORT="${PORT:-3000}"
 

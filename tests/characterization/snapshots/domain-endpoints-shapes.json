@@ -1,0 +1,382 @@
+{
+  "dashboard": {
+    "status": 200,
+    "shape": {
+      "api_version": "string",
+      "data": {
+        "kpis": {
+          "activeJobs": "number",
+          "openFailures": "number",
+          "runningNow": "number",
+          "successRate24h": "number",
+          "totalJobs": "number",
+          "totalRuns24h": "number"
+        },
+        "liveRuns": [],
+        "recentRuns": [
+          {
+            "agentId": "null",
+            "attempt": "number",
+            "callbackUrl": "null",
+            "correlationId": "null",
+            "dryRun": "boolean",
+            "durationMs": "number",
+            "envOverrides": {},
+            "errorMessage": "null",
+            "executionMode": "string",
+            "exitCode": "number",
+            "fallbackReason": "null",
+            "finishedAt": "string",
+            "id": "string",
+            "jobId": "string",
+            "jobName": "string",
+            "jobRuntime": "string",
+            "logCompressedBytes": "null",
+            "logLineCount": "null",
+            "logObjectKey": "null",
+            "logStorageBackend": "string",
+            "maxAttempts": "number",
+            "pid": "number",
+            "spanId": "string",
+            "startedAt": "string",
+            "status": "string",
+            "traceId": "string",
+            "trigger": "string",
+            "version": "number",
+            "worker": "string",
+            "workflowRunId": "string"
+          }
+        ],
+        "schedulerEnabled": "boolean",
+        "upcomingJobs": [
+          {
+            "allowedMountIds": [],
+            "avgDurationMs": "number",
+            "blackoutWindows": [],
+            "concurrencyPolicy": "string",
+            "containerImage": "null",
+            "cpuLimit": "number",
+            "createdAt": "string",
+            "cronExpression": "string",
+            "currentVersion": "number",
+            "description": "string",
+            "expectedExitCode": "number",
+            "holidayCalendar": "string",
+            "httpHeaders": {},
+            "httpMethod": "null",
+            "httpUrl": "null",
+            "id": "string",
+            "isolationMode": "string",
+            "lastRunAt": "null",
+            "lastRunStatus": "null",
+            "maxRetries": "number",
+            "memoryLimitMb": "number",
+            "misfireGraceSec": "number",
+            "misfirePolicy": "string",
+            "name": "string",
+            "networkMode": "string",
+            "nextRunAt": "string",
+            "retryBackoffSec": "number",
+            "runtime": "string",
+            "scriptBody": "string",
+            "secretKeys": [
+              "string"
+            ],
+            "slug": "string",
+            "status": "string",
+            "tags": [
+              "string"
+            ],
+            "targetAgentTag": "null",
+            "timeoutSeconds": "number",
+            "timezone": "string",
+            "updatedAt": "string",
+            "workingDir": "null"
+          }
+        ]
+      },
+      "error": "null",
+      "request_id": "string",
+      "success": "boolean",
+      "timestamp": "string"
+    }
+  },
+  "securityOverview": {
+    "status": 200,
+    "shape": {
+      "api_version": "string",
+      "data": {
+        "agentMtlsPolicy": {
+          "allowedFingerprints": [],
+          "mode": "string",
+          "proxyCertHeader": "string",
+          "trustProxyHeader": "boolean",
+          "trustedCaPem": "string"
+        },
+        "agentSigningKey": {
+          "algorithm": "string",
+          "createdAt": "string",
+          "publicKeyId": "string",
+          "publicKeyPem": "string",
+          "source": "string"
+        },
+        "agentTransportStatus": {
+          "configuredStrategy": "string",
+          "effectiveChannel": "string",
+          "natsConnected": "boolean",
+          "natsError": "null",
+          "natsUrl": "string",
+          "sseSubscribersCount": "number",
+          "streamName": "string"
+        },
+        "agents": [],
+        "allowedMounts": [
+          {
+            "accessMode": "string",
+            "containerPath": "string",
+            "createdAt": "string",
+            "createdBy": "string",
+            "description": "string",
+            "enabled": "boolean",
+            "hostPath": "string",
+            "id": "string",
+            "name": "string"
+          }
+        ],
+        "backups": [],
+        "containerRuntime": {
+          "available": "boolean",
+          "engine": "null",
+          "reason": "string",
+          "version": "null"
+        },
+        "distribution": {
+          "defaultControlPlanePort": "number",
+          "defaultInstallMode": "string",
+          "dockerImage": "string",
+          "githubRepo": "string",
+          "releaseTag": "string"
+        },
+        "enrollmentTokens": [],
+        "kmsKeys": [
+          {
+            "createdAt": "string",
+            "rotatedAt": "null",
+            "status": "string",
+            "version": "number"
+          }
+        ],
+        "kmsMode": "string",
+        "migrations": {
+          "activeDialect": "string",
+          "applied": [
+            {
+              "appliedAt": "string",
+              "checksumSha256": "string",
+              "checksumValid": "boolean",
+              "dialect": "string",
+              "executionMs": "number",
+              "name": "string",
+              "reversible": "boolean",
+              "version": "number"
+            }
+          ],
+          "currentVersion": "number",
+          "integrityOk": "boolean",
+          "latestVersion": "number",
+          "pending": [],
+          "pendingCount": "number"
+        },
+        "oidc": {
+          "clientId": "string",
+          "enabled": "boolean",
+          "issuerUrl": "string",
+          "jwksUri": "string",
+          "pkceEnforced": "boolean",
+          "roleClaim": "string"
+        },
+        "sandboxPolicy": {
+          "allowFallbackToLocal": "boolean",
+          "defaultCpuLimit": "number",
+          "defaultImages": {
+            "bash": "string",
+            "node": "string",
+            "powershell": "string",
+            "python3": "string"
+          },
+          "defaultIsolation": "string",
+          "defaultMemoryMb": "number",
+          "defaultNetworkMode": "string"
+        },
+        "telemetry": {
+          "enabled": "boolean",
+          "headers": {},
+          "otlpEndpoint": "string",
+          "propagateTraceContext": "boolean",
+          "sampleRate": "number",
+          "serviceName": "string"
+        },
+        "workerQueue": {
+          "agentTransport": "string",
+          "maxConcurrentJobs": "number",
+          "mode": "string",
+          "natsEnabled": "boolean",
+          "natsUrl": "string",
+          "streamName": "string"
+        }
+      },
+      "error": "null",
+      "request_id": "string",
+      "success": "boolean",
+      "timestamp": "string"
+    }
+  },
+  "dagGraph": {
+    "status": 200,
+    "shape": {
+      "api_version": "string",
+      "data": {
+        "edges": [],
+        "nodes": [
+          {
+            "cronExpression": "string",
+            "id": "string",
+            "lastRunStatus": "null",
+            "level": "number",
+            "name": "string",
+            "runtime": "string",
+            "slug": "string",
+            "status": "string"
+          }
+        ],
+        "recentWorkflows": [
+          {
+            "failed": "number",
+            "running": "number",
+            "startedAt": "string",
+            "succeeded": "number",
+            "totalRuns": "number",
+            "workflowRunId": "string"
+          }
+        ]
+      },
+      "error": "null",
+      "request_id": "string",
+      "success": "boolean",
+      "timestamp": "string"
+    }
+  },
+  "roles": {
+    "status": 200,
+    "shape": {
+      "api_version": "string",
+      "data": {
+        "allPermissions": [
+          "string"
+        ],
+        "roles": [
+          {
+            "description": "string",
+            "id": "string",
+            "name": "string",
+            "permissions": [
+              "string"
+            ],
+            "system": "boolean",
+            "userCount": "number"
+          }
+        ]
+      },
+      "error": "null",
+      "request_id": "string",
+      "success": "boolean",
+      "timestamp": "string"
+    }
+  },
+  "users": {
+    "status": 200,
+    "shape": {
+      "api_version": "string",
+      "data": {
+        "allPermissions": [
+          "string"
+        ],
+        "roles": [
+          {
+            "description": "string",
+            "id": "string",
+            "name": "string",
+            "permissions": [
+              "string"
+            ],
+            "system": "boolean",
+            "userCount": "number"
+          }
+        ],
+        "users": [
+          {
+            "active": "boolean",
+            "createdAt": "string",
+            "email": "string",
+            "fullName": "string",
+            "id": "string",
+            "lastLoginAt": "null",
+            "roleId": "string"
+          }
+        ]
+      },
+      "error": "null",
+      "request_id": "string",
+      "success": "boolean",
+      "timestamp": "string"
+    }
+  },
+  "webhooks": {
+    "status": 200,
+    "shape": {
+      "api_version": "string",
+      "data": {
+        "availableEvents": [
+          "string"
+        ],
+        "deliveries": [],
+        "webhooks": []
+      },
+      "error": "null",
+      "request_id": "string",
+      "success": "boolean",
+      "timestamp": "string"
+    }
+  },
+  "apiKeys": {
+    "status": 200,
+    "shape": {
+      "api_version": "string",
+      "data": [],
+      "error": "null",
+      "request_id": "string",
+      "success": "boolean",
+      "timestamp": "string"
+    }
+  },
+  "retention": {
+    "status": 200,
+    "shape": {
+      "api_version": "string",
+      "data": {
+        "lastReport": "null",
+        "policy": {
+          "enabled": "boolean",
+          "jobRunsDays": "number",
+          "runLogsDays": "number",
+          "sweepIntervalMinutes": "number",
+          "webhookDeliveriesDays": "number"
+        }
+      },
+      "error": "null",
+      "request_id": "string",
+      "success": "boolean",
+      "timestamp": "string"
+    }
+  }
+}

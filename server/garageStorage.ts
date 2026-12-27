@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import type { ControlPlaneDb } from './db.js';
 import type { KmsService } from './kms.js';
+import { logger } from './logger.js';
 import { assertNoCloudMetadataHostAsync, isCloudMetadataIp } from './security.js';
 import type { GarageStorageConfig, GarageStorageTestResult, RunLogEntry } from './types.js';
 
@@ -217,9 +218,14 @@ export function signAwsV4PresignedGetUrl(params: {
     encodeURIComponent(v).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   const canonicalQuery = queryParams.map(([k, v]) => `${encodeQueryVal(k)}=${encodeQueryVal(v)}`).join('&');
 
-  const canonicalRequest = ['GET', canonicalPath, canonicalQuery, `host:${hostHeader}\n`, 'host', 'UNSIGNED-PAYLOAD'].join(
-    '\n'
-  );
+  const canonicalRequest = [
+    'GET',
+    canonicalPath,
+    canonicalQuery,
+    `host:${hostHeader}\n`,
+    'host',
+    'UNSIGNED-PAYLOAD',
+  ].join('\n');
 
   const stringToSign = [
     'AWS4-HMAC-SHA256',
@@ -247,15 +253,21 @@ export function signAwsV4PresignedGetUrl(params: {
 export class GarageStorageService {
   private offloadedRunCount = 0;
   private offloadedBytesTotal = 0;
+  private cachedStored: StoredGarageConfig = { ...DEFAULT_STORED_GARAGE };
+  private cachedSecretKey = process.env.GARAGE_S3_SECRET_KEY?.trim() || '';
 
   constructor(
     private readonly store: ControlPlaneDb,
     private readonly kms: KmsService
   ) {}
 
-  private loadStored(): StoredGarageConfig {
-    const saved = this.store.getSetting<Partial<StoredGarageConfig>>('garage_storage', {});
-    return {
+  public async init(): Promise<void> {
+    await this.loadStored();
+  }
+
+  private async loadStored(): Promise<{ stored: StoredGarageConfig; secretAccessKey: string }> {
+    const saved = await this.store.getSetting<Partial<StoredGarageConfig>>('garage_storage', {});
+    const stored: StoredGarageConfig = {
       ...DEFAULT_STORED_GARAGE,
       ...saved,
       forcePathStyle: saved.forcePathStyle !== undefined ? Boolean(saved.forcePathStyle) : true,
@@ -263,21 +275,23 @@ export class GarageStorageService {
       bucket: (saved.bucket || DEFAULT_STORED_GARAGE.bucket || 'cronforge-logs').trim(),
       prefix: (saved.prefix ?? DEFAULT_STORED_GARAGE.prefix).replace(/^\/+|\/+$/g, ''),
     };
-  }
 
-  private resolveSecretKey(stored: StoredGarageConfig): string {
+    let secretAccessKey = process.env.GARAGE_S3_SECRET_KEY?.trim() || '';
     if (stored.secretKeyCiphertext) {
       try {
-        return this.kms.decrypt(stored.secretKeyCiphertext);
-      } catch {
-        // fallback to env if ephemeral dev KMS rotated
+        secretAccessKey = await this.kms.decrypt(stored.secretKeyCiphertext);
+      } catch (err) {
+        logger.debug({ err }, 'Could not decrypt stored Garage S3 secret key; falling back to env');
       }
     }
-    return process.env.GARAGE_S3_SECRET_KEY?.trim() || '';
+
+    this.cachedStored = stored;
+    this.cachedSecretKey = secretAccessKey;
+    return { stored, secretAccessKey };
   }
 
   public getPublicConfig(): GarageStorageConfig {
-    const stored = this.loadStored();
+    const stored = this.cachedStored;
     const hasSecretKey = Boolean(stored.secretKeyCiphertext || process.env.GARAGE_S3_SECRET_KEY?.trim());
     return {
       enabled: Boolean(stored.enabled),
@@ -293,6 +307,11 @@ export class GarageStorageService {
     };
   }
 
+  public async getPublicConfigFresh(): Promise<GarageStorageConfig> {
+    await this.loadStored();
+    return this.getPublicConfig();
+  }
+
   public getMetrics(): { offloadedRunCount: number; offloadedBytesTotal: number } {
     return {
       offloadedRunCount: this.offloadedRunCount,
@@ -300,7 +319,7 @@ export class GarageStorageService {
     };
   }
 
-  public updateConfig(input: {
+  public async updateConfig(input: {
     enabled: boolean;
     endpoint: string;
     region: string;
@@ -311,12 +330,12 @@ export class GarageStorageService {
     offloadLineThreshold: number;
     offloadByteThreshold: number;
     prefix: string;
-  }): GarageStorageConfig {
+  }): Promise<GarageStorageConfig> {
     assertSafeGarageEndpoint(input.endpoint);
-    const current = this.loadStored();
+    const { stored: current } = await this.loadStored();
     let secretKeyCiphertext = current.secretKeyCiphertext;
     if (input.secretAccessKey && input.secretAccessKey.trim()) {
-      secretKeyCiphertext = this.kms.encrypt(input.secretAccessKey.trim()).ciphertext;
+      secretKeyCiphertext = (await this.kms.encrypt(input.secretAccessKey.trim())).ciphertext;
     }
     const next: StoredGarageConfig = {
       enabled: Boolean(input.enabled),
@@ -330,31 +349,37 @@ export class GarageStorageService {
       offloadByteThreshold: Math.max(4096, Math.min(50_000_000, Math.round(input.offloadByteThreshold))),
       prefix: input.prefix.trim().replace(/^\/+|\/+$/g, ''),
     };
-    this.store.setSetting('garage_storage', next);
+    await this.store.setSetting('garage_storage', next);
+    await this.loadStored();
     return this.getPublicConfig();
   }
 
   public isReady(): boolean {
-    const stored = this.loadStored();
+    const stored = this.cachedStored;
     return Boolean(
-      stored.enabled &&
-        stored.endpoint &&
-        stored.bucket &&
-        stored.accessKeyId &&
-        this.resolveSecretKey(stored)
+      stored.enabled && stored.endpoint && stored.bucket && stored.accessKeyId && this.cachedSecretKey
     );
   }
 
+  public async isReadyFresh(): Promise<boolean> {
+    await this.loadStored();
+    return this.isReady();
+  }
+
   public buildObjectKey(runId: string, suffix = 'ndjson.gz'): string {
-    const stored = this.loadStored();
+    const stored = this.cachedStored;
     const safeRunId = runId.replace(/[^a-zA-Z0-9._-]/g, '_');
     const prefix = stored.prefix ? `${stored.prefix}/` : '';
     return `${prefix}${safeRunId}.${suffix}`;
   }
 
-  public async putObject(objectKey: string, body: Buffer, contentType: string, contentEncoding?: string): Promise<void> {
-    const stored = this.loadStored();
-    const secretAccessKey = this.resolveSecretKey(stored);
+  public async putObject(
+    objectKey: string,
+    body: Buffer,
+    contentType: string,
+    contentEncoding?: string
+  ): Promise<void> {
+    const { stored, secretAccessKey } = await this.loadStored();
     if (!stored.accessKeyId || !secretAccessKey) {
       throw new Error('Garage S3 credentials are not configured');
     }
@@ -398,8 +423,7 @@ export class GarageStorageService {
   }
 
   public async getObject(objectKey: string): Promise<Buffer> {
-    const stored = this.loadStored();
-    const secretAccessKey = this.resolveSecretKey(stored);
+    const { stored, secretAccessKey } = await this.loadStored();
     if (!stored.accessKeyId || !secretAccessKey) {
       throw new Error('Garage S3 credentials are not configured');
     }
@@ -440,8 +464,7 @@ export class GarageStorageService {
   }
 
   public async deleteObject(objectKey: string): Promise<void> {
-    const stored = this.loadStored();
-    const secretAccessKey = this.resolveSecretKey(stored);
+    const { stored, secretAccessKey } = await this.loadStored();
     if (!stored.accessKeyId || !secretAccessKey) return;
 
     await assertSafeGarageEndpointAsync(stored.endpoint);
@@ -500,14 +523,14 @@ export class GarageStorageService {
         const parsed = JSON.parse(line) as RunLogEntry;
         out.push(parsed);
       } catch {
-        // ignore malformed line
+        // Skip malformed NDJSON line
       }
     }
     return out;
   }
 
   public buildArtifactObjectKey(runId: string, artifactId: string, fileName: string): string {
-    const stored = this.loadStored();
+    const stored = this.cachedStored;
     const safeRun = runId.replace(/[^a-zA-Z0-9_-]/g, '_');
     const safeArt = artifactId.replace(/[^a-zA-Z0-9_-]/g, '_');
     const safeFile = fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'artifact.bin';
@@ -538,8 +561,8 @@ export class GarageStorageService {
     downloadFileName?: string
   ): { url: string; expiresAt: string; expiresInSeconds: number } | null {
     if (!this.isReady()) return null;
-    const stored = this.loadStored();
-    const secretKey = this.resolveSecretKey(stored);
+    const stored = this.cachedStored;
+    const secretKey = this.cachedSecretKey;
     if (!stored.accessKeyId || !secretKey) return null;
     return signAwsV4PresignedGetUrl({
       endpoint: stored.endpoint,
@@ -555,7 +578,7 @@ export class GarageStorageService {
   }
 
   public async testConnection(): Promise<GarageStorageTestResult> {
-    const stored = this.loadStored();
+    const { stored } = await this.loadStored();
     const started = Date.now();
     const probeKey = `${stored.prefix ? `${stored.prefix}/` : ''}_probe_${crypto.randomBytes(4).toString('hex')}.txt`;
     const probeBody = Buffer.from(`cronforge-garage-probe:${new Date().toISOString()}`, 'utf8');
@@ -567,7 +590,9 @@ export class GarageStorageService {
       if (roundtrip.toString('utf8') !== probeBody.toString('utf8')) {
         throw new Error('Garage S3 round-trip payload mismatch');
       }
-      await this.deleteObject(probeKey).catch(() => {});
+      await this.deleteObject(probeKey).catch((err) => {
+        logger.debug({ err, probeKey }, 'Failed to clean up Garage S3 probe object');
+      });
       return {
         ok: true,
         endpoint: stored.endpoint,

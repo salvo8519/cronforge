@@ -21,36 +21,38 @@ export function registerAuditRoutes(
       const page = Math.max(1, Number(req.query.page ?? 1) || 1);
       const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize ?? req.query.limit ?? 50) || 50));
 
-      const result = await store.repository.queryAuditPaginated({
-        page,
-        pageSize,
-        actor: actor || undefined,
+      const result = await store.repos.security.listAuditPaginated({
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+        actorEmail: actor || undefined,
         action: action || undefined,
         resourceType: resourceType || undefined,
         search: search || undefined,
       });
 
+      const totalPages = Math.max(1, Math.ceil(result.total / pageSize));
+
       h.sendOk(
         req,
         res,
         result.items.map((r) => ({
-          id: Number(r.id),
-          ts: String(r.ts),
-          actorId: String(r.actor_id),
-          actorEmail: String(r.actor_email),
-          action: String(r.action),
-          resourceType: String(r.resource_type),
-          resourceId: String(r.resource_id),
-          details: JSON.parse(String(r.details_json ?? '{}')),
-          ipAddress: String(r.ip_address),
-          prevHash: String(r.prev_hash),
-          recordHash: String(r.record_hash),
+          id: r.id,
+          ts: r.ts,
+          actorId: r.actorId,
+          actorEmail: r.actorEmail,
+          action: r.action,
+          resourceType: r.resourceType,
+          resourceId: r.resourceId,
+          details: JSON.parse(r.detailsJson || '{}'),
+          ipAddress: r.ipAddress,
+          prevHash: r.prevHash,
+          recordHash: r.recordHash,
         })),
         {
-          page: result.page,
-          pageSize: result.pageSize,
+          page,
+          pageSize,
           total: result.total,
-          totalPages: result.totalPages,
+          totalPages,
         }
       );
     } catch (err) {
@@ -58,54 +60,42 @@ export function registerAuditRoutes(
     }
   });
 
-  app.get('/api/v1/audit/verify', h.authenticate, h.requirePermission('audit:read'), (req, res) => {
-    const rows = store.db.prepare('SELECT * FROM audit_logs ORDER BY id ASC').all() as Array<{
-      id: number;
-      ts: string;
-      actor_id: string;
-      actor_email: string;
-      action: string;
-      resource_type: string;
-      resource_id: string;
-      details_json: string;
-      ip_address: string;
-      prev_hash: string;
-      record_hash: string;
-    }>;
+  app.get('/api/v1/audit/verify', h.authenticate, h.requirePermission('audit:read'), async (req, res) => {
+    const rows = await store.repos.security.listAllAuditAsc();
 
     let expectedPrev = 'GENESIS_00000000000000000000000000000000000000000000000000000000';
     let brokenAtId: number | null = null;
     let reason: string | null = null;
 
     for (const row of rows) {
-      if (row.prev_hash !== expectedPrev) {
+      if (row.prevHash !== expectedPrev) {
         brokenAtId = row.id;
         reason = 'prev_hash mismatch against predecessor record_hash';
         break;
       }
-      const recomputed = computeAuditRecordHash(row.prev_hash, {
+      const recomputed = computeAuditRecordHash(row.prevHash, {
         ts: row.ts,
-        actorId: row.actor_id,
-        actorEmail: row.actor_email,
+        actorId: row.actorId,
+        actorEmail: row.actorEmail,
         action: row.action,
-        resourceType: row.resource_type,
-        resourceId: row.resource_id,
-        detailsJson: row.details_json,
-        ipAddress: row.ip_address,
+        resourceType: row.resourceType,
+        resourceId: row.resourceId,
+        detailsJson: row.detailsJson,
+        ipAddress: row.ipAddress,
       });
-      if (recomputed !== row.record_hash) {
+      if (recomputed !== row.recordHash) {
         brokenAtId = row.id;
         reason = 'record_hash cryptographic digest mismatch (tampering detected)';
         break;
       }
-      expectedPrev = row.record_hash;
+      expectedPrev = row.recordHash;
     }
 
-    const merkleReport = merkleAudit.verifyFullIntegrity();
+    const merkleReport = await merkleAudit.verifyFullIntegrity();
     h.sendOk(req, res, {
       valid: brokenAtId === null && merkleReport.merkleValid,
       totalRecords: rows.length,
-      headHash: rows.length > 0 ? rows[rows.length - 1].record_hash : expectedPrev,
+      headHash: rows.length > 0 ? rows[rows.length - 1].recordHash : expectedPrev,
       brokenAtId,
       reason,
       merkle: merkleReport,
@@ -113,15 +103,17 @@ export function registerAuditRoutes(
     });
   });
 
-  app.get('/api/v1/audit/merkle', h.authenticate, h.requirePermission('audit:read'), (req, res) => {
-    const batches = merkleAudit.listBatches(30);
-    const integrity = merkleAudit.verifyFullIntegrity();
+  app.get('/api/v1/audit/merkle', h.authenticate, h.requirePermission('audit:read'), async (req, res) => {
+    const [batches, integrity] = await Promise.all([
+      merkleAudit.listBatches(30),
+      merkleAudit.verifyFullIntegrity(),
+    ]);
     h.sendOk(req, res, { batches, integrity });
   });
 
-  app.post('/api/v1/audit/merkle/seal', h.authenticate, h.requirePermission('security:write'), (req, res) => {
-    const sealed = merkleAudit.sealPendingBatch(500);
-    const integrity = merkleAudit.verifyFullIntegrity();
+  app.post('/api/v1/audit/merkle/seal', h.authenticate, h.requirePermission('security:write'), async (req, res) => {
+    const sealed = await merkleAudit.sealPendingBatch(500);
+    const integrity = await merkleAudit.verifyFullIntegrity();
     h.sendOk(req, res, {
       sealedBatch: sealed,
       integrity,

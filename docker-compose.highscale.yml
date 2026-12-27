@@ -1,8 +1,9 @@
 # CronForge High-Scale Enterprise Stack (500 - 1,000+ job/min)
-# Topology: PostgreSQL 16 + NATS JetStream + Deuxfleurs Garage S3 + Split API & Scheduler Control Planes
+# Topology: PostgreSQL 18 + One-Shot Migrator + NATS JetStream + Deuxfleurs Garage S3 + Caddy Proxy + Split API (2 replicas) & Scheduler
 # Production usage:
 #   export CRONFORGE_MASTER_KEY="$(openssl rand -hex 32)"
 #   export POSTGRES_PASSWORD="$(openssl rand -base64 24)"
+#   export POSTGRES_APP_PASSWORD="$(openssl rand -base64 24)"
 #   docker compose -f docker-compose.highscale.yml up -d --build
 # Staging / local test usage (adds the Mailpit SMTP + SFTPGo SFTP sandbox, defined only in
 # docker-compose.dev-tools.yml so that production never needs its DEV_* variables):
@@ -10,12 +11,14 @@
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     container_name: cronforge-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-cronforge}
+      POSTGRES_USER: ${POSTGRES_USER:-cf_owner}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting the stack}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-cf_app}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-${POSTGRES_PASSWORD}}
       POSTGRES_DB: ${POSTGRES_DB:-cronforge}
     command:
       - "postgres"
@@ -28,12 +31,26 @@ services:
       - "-c"
       - "synchronous_commit=on"
     volumes:
-      - cronforge_pg_data:/var/lib/postgresql/data
+      - cronforge_pg18_data:/var/lib/postgresql
+      - ./docker/postgres/init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cronforge} -d ${POSTGRES_DB:-cronforge}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cf_owner} -d ${POSTGRES_DB:-cronforge}"]
       interval: 5s
       timeout: 5s
       retries: 10
+
+  cronforge-migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["node", "/app/app/migrate.mjs"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-cf_owner}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-cronforge}
 
   nats:
     image: nats:2.10-alpine
@@ -74,18 +91,19 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     depends_on:
-      postgres:
-        condition: service_healthy
+      cronforge-migrate:
+        condition: service_completed_successfully
       nats:
         condition: service_healthy
-    ports:
-      - "3000:3000"
+    expose:
+      - "3000"
     environment:
       NODE_ENV: production
       PORT: "3000"
       CRONFORGE_ROLE: api
+      MIGRATE_ON_START: "false"
       CRONFORGE_MASTER_KEY: ${CRONFORGE_MASTER_KEY:?CRONFORGE_MASTER_KEY must be set (32-byte hex/base64)}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-cronforge}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-cronforge}
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-cf_app}:${POSTGRES_APP_PASSWORD:-${POSTGRES_PASSWORD}}@postgres:5432/${POSTGRES_DB:-cronforge}
       CRONFORGE_PG_POOL_MAX: "25"
       NATS_URL: nats://nats:4222
       GARAGE_S3_ENDPOINT: http://garage:3900
@@ -102,22 +120,35 @@ services:
       timeout: 5s
       retries: 5
 
+  caddy:
+    image: caddy:2-alpine
+    container_name: cronforge-proxy
+    restart: unless-stopped
+    depends_on:
+      cronforge-api:
+        condition: service_healthy
+    ports:
+      - "${CRONFORGE_HTTP_PORT:-3000}:3000"
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+
   cronforge-scheduler:
     build:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
     depends_on:
-      postgres:
-        condition: service_healthy
+      cronforge-migrate:
+        condition: service_completed_successfully
       nats:
         condition: service_healthy
     environment:
       NODE_ENV: production
       PORT: "3001"
       CRONFORGE_ROLE: scheduler
+      MIGRATE_ON_START: "false"
       CRONFORGE_MASTER_KEY: ${CRONFORGE_MASTER_KEY:?CRONFORGE_MASTER_KEY must be set (32-byte hex/base64)}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-cronforge}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-cronforge}
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-cf_app}:${POSTGRES_APP_PASSWORD:-${POSTGRES_PASSWORD}}@postgres:5432/${POSTGRES_DB:-cronforge}
       CRONFORGE_PG_POOL_MAX: "20"
       NATS_URL: nats://nats:4222
       GARAGE_S3_ENDPOINT: http://garage:3900
@@ -133,7 +164,7 @@ services:
       retries: 5
 
 volumes:
-  cronforge_pg_data:
+  cronforge_pg18_data:
   cronforge_nats_data:
   cronforge_garage_meta:
   cronforge_garage_data:

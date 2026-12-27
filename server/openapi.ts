@@ -431,8 +431,8 @@ export function buildOpenApiSpec(baseUrl = '', locale: ApiDocsLocale = 'en') {
         get: {
           summary: L('Control Plane health, DB dialect, HA leader & scheduler status', 'Salute Control Plane, dialetto DB, HA leader e stato scheduler'),
           description: L(
-            'Public health probe (no authentication required). Ideal first test to confirm the Control Plane is online and inspect active SQLite/PostgreSQL dialect, Rust/Node execution backend, HA cluster leader lease, and uptime.',
-            'Endpoint pubblico di verifica salute (nessuna autenticazione richiesta). Primo test ideale per verificare che il Control Plane sia attivo e controllare dialetto SQLite/PostgreSQL, backend Rust/Node, stato leader HA e uptime.'
+            'Public health probe (no authentication required). Ideal first test to confirm the Control Plane is online and inspect PostgreSQL 18 driver (PGlite or server), applied migrations, Rust/Node execution backend, HA cluster leader lease, and uptime.',
+            'Endpoint pubblico di verifica salute (nessuna autenticazione richiesta). Primo test ideale per verificare che il Control Plane sia attivo e controllare driver PostgreSQL 18 (PGlite o server), migrazioni applicate, backend Rust/Node, stato leader HA e uptime.'
           ),
           tags: ['System'],
           security: [],
@@ -449,7 +449,11 @@ export function buildOpenApiSpec(baseUrl = '', locale: ApiDocsLocale = 'en') {
                     data: {
                       status: 'healthy',
                       role: 'all',
-                      dialect: 'sqlite',
+                      dialect: 'postgres',
+                      driver: 'pglite',
+                      serverVersion: '18.7',
+                      appliedMigrations: 2,
+                      dbLatencyMs: 3,
                       executionBackend: 'node',
                       schedulerEnabled: true,
                       isClusterLeader: true,
@@ -1311,7 +1315,7 @@ export function buildOpenApiSpec(baseUrl = '', locale: ApiDocsLocale = 'en') {
         get: { summary: L('Inspect NATS JetStream durable stream and consumer topology', 'Ispeziona stream persistenti e consumer NATS JetStream'), tags: ['High-Scale'], responses: { '200': { description: L('JetStream status', 'Stato JetStream') } } },
       },
       '/api/v1/security/migrations': {
-        get: { summary: L('Inspect applied SQLite/PostgreSQL schema migrations and SHA-256 checksums', 'Ispeziona migrazioni SQLite/PostgreSQL applicate e checksum SHA-256'), tags: ['High-Scale'], responses: { '200': { description: L('Migration report', 'Report migrazioni') } } },
+        get: { summary: L('Inspect applied PostgreSQL 18 schema migrations and SHA-256 checksums', 'Ispeziona migrazioni PostgreSQL 18 applicate e checksum SHA-256'), tags: ['High-Scale'], responses: { '200': { description: L('Migration report', 'Report migrazioni') } } },
       },
       '/api/v1/security/backups': {
         post: { summary: L('Create an AES-256-GCM encrypted point-in-time snapshot with SHA-256 checksum', 'Crea uno snapshot cifrato AES-256-GCM con checksum SHA-256'), tags: ['Governance'], responses: { '201': { description: L('Encrypted snapshot metadata', 'Metadati snapshot cifrato') } } },

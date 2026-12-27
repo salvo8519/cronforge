@@ -1,0 +1,30 @@
+{
+  "status": 200,
+  "envelopeKeys": [
+    "api_version",
+    "data",
+    "error",
+    "request_id",
+    "success",
+    "timestamp"
+  ],
+  "api_version": "v1",
+  "success": true,
+  "dataKeys": [
+    "activeLocks",
+    "appliedMigrations",
+    "clusterNodeId",
+    "dbLatencyMs",
+    "dialect",
+    "driver",
+    "executionBackend",
+    "garageEnabled",
+    "isClusterLeader",
+    "jetstreamConnected",
+    "role",
+    "schedulerEnabled",
+    "serverVersion",
+    "status",
+    "uptimeSec"
+  ]
+}

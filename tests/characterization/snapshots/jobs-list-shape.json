@@ -1,0 +1,62 @@
+{
+  "status": 200,
+  "shape": {
+    "api_version": "string",
+    "data": [
+      {
+        "allowedMountIds": [],
+        "avgDurationMs": "number",
+        "blackoutWindows": [],
+        "concurrencyPolicy": "string",
+        "containerImage": "null",
+        "cpuLimit": "number",
+        "createdAt": "string",
+        "cronExpression": "string",
+        "currentVersion": "number",
+        "description": "string",
+        "expectedExitCode": "number",
+        "holidayCalendar": "string",
+        "httpHeaders": {},
+        "httpMethod": "null",
+        "httpUrl": "null",
+        "id": "string",
+        "isolationMode": "string",
+        "lastRunAt": "null",
+        "lastRunStatus": "null",
+        "maxRetries": "number",
+        "memoryLimitMb": "number",
+        "misfireGraceSec": "number",
+        "misfirePolicy": "string",
+        "name": "string",
+        "networkMode": "string",
+        "nextRunAt": "string",
+        "retryBackoffSec": "number",
+        "runtime": "string",
+        "scriptBody": "string",
+        "secretKeys": [
+          "string"
+        ],
+        "slug": "string",
+        "status": "string",
+        "tags": [
+          "string"
+        ],
+        "targetAgentTag": "null",
+        "timeoutSeconds": "number",
+        "timezone": "string",
+        "updatedAt": "string",
+        "workingDir": "null"
+      }
+    ],
+    "error": "null",
+    "meta": {
+      "page": "number",
+      "pageSize": "number",
+      "total": "number",
+      "totalPages": "number"
+    },
+    "request_id": "string",
+    "success": "boolean",
+    "timestamp": "string"
+  }
+}

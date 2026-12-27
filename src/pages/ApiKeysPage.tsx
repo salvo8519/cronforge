@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { BookOpen, Copy, FileJson, Plus, ShieldOff } from 'lucide-react';
-import { ApiError, apiRequest } from '../lib/api';
+import { apiRequest } from '../lib/api';
 import { useI18n } from '../i18n/translations';
+import { useApiQuery } from '../hooks/useApiQuery';
 import type { ApiKeyItem, RateLimitTier } from '../types';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { DataTable, type DataTableColumn } from '../components/ui/DataTable';
-import { AccessStateCard, PageHeader, SectionCard, type PageLoadError } from '../components/ui/PageHeader';
+import { FormField } from '../components/ui/FormField';
+import { AccessStateCard, PageHeader, SectionCard } from '../components/ui/PageHeader';
 import { DetailInspector, RightDrawer } from '../components/ui/RightDrawer';
+import { StateBanner } from '../components/ui/StateBanner';
 import { formatDateTime } from '../components/ui/StatusText';
 import { useToast } from '../components/ui/ToastContext';
 
@@ -14,40 +18,25 @@ const KEY_SCOPES = ['jobs:read', 'jobs:write', 'jobs:run', 'runs:read', 'runs:ki
 export function ApiKeysPage({ canWrite }: { canWrite: boolean }) {
   const { t, lang } = useI18n();
   const { pushToast } = useToast();
-  const [keys, setKeys] = useState<ApiKeyItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<PageLoadError | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [rawKeyOnce, setRawKeyOnce] = useState<string | null>(null);
   const [openApiPreview, setOpenApiPreview] = useState<string | null>(null);
   const [inspectKey, setInspectKey] = useState<ApiKeyItem | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<ApiKeyItem | null>(null);
+  const [revoking, setRevoking] = useState(false);
 
   const [name, setName] = useState('');
   const [tier, setTier] = useState<RateLimitTier>('standard');
   const [scopes, setScopes] = useState<string[]>(['jobs:read', 'jobs:run', 'runs:read']);
 
-  const loadKeys = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const data = await apiRequest<ApiKeyItem[]>('/api/v1/api-keys');
-      setKeys(data);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to load API keys';
-      setLoadError({
-        status: err instanceof ApiError ? err.status : undefined,
-        code: err instanceof ApiError ? err.code : undefined,
-        message: msg,
-      });
-      pushToast('error', msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [pushToast]);
+  const {
+    data: keysData,
+    loading,
+    error: loadError,
+    reload: loadKeys,
+  } = useApiQuery<ApiKeyItem[]>(() => apiRequest<ApiKeyItem[]>('/api/v1/api-keys'));
 
-  useEffect(() => {
-    void loadKeys();
-  }, [loadKeys]);
+  const keys = keysData ?? [];
 
   const handleCreate = async () => {
     try {
@@ -61,17 +50,29 @@ export function ApiKeysPage({ canWrite }: { canWrite: boolean }) {
       pushToast('success', lang === 'it' ? 'Chiave API generata' : 'API key generated');
       await loadKeys();
     } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : lang === 'it' ? 'Creazione chiave API non riuscita' : 'Failed to create API key');
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : lang === 'it'
+            ? 'Creazione chiave API non riuscita'
+            : 'Failed to create API key',
+      );
     }
   };
 
-  const handleRevoke = async (item: ApiKeyItem) => {
+  const handleConfirmRevoke = async () => {
+    if (!revokeTarget) return;
+    setRevoking(true);
     try {
-      await apiRequest(`/api/v1/api-keys/${item.id}/revoke`, { method: 'POST' });
-      pushToast('info', lang === 'it' ? `Chiave revocata: ${item.name}` : `Revoked ${item.name}`);
+      await apiRequest(`/api/v1/api-keys/${revokeTarget.id}/revoke`, { method: 'POST' });
+      pushToast('info', lang === 'it' ? `Chiave revocata: ${revokeTarget.name}` : `Revoked ${revokeTarget.name}`);
+      setRevokeTarget(null);
       await loadKeys();
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : lang === 'it' ? 'Revoca non riuscita' : 'Revoke failed');
+    } finally {
+      setRevoking(false);
     }
   };
 
@@ -81,7 +82,10 @@ export function ApiKeysPage({ canWrite }: { canWrite: boolean }) {
       const json = await resp.json();
       setOpenApiPreview(JSON.stringify(json, null, 2));
     } catch {
-      pushToast('error', lang === 'it' ? 'Caricamento specifica OpenAPI 3.1 non riuscito' : 'Failed to load OpenAPI 3.1 schema');
+      pushToast(
+        'error',
+        lang === 'it' ? 'Caricamento specifica OpenAPI 3.1 non riuscito' : 'Failed to load OpenAPI 3.1 schema',
+      );
     }
   };
 
@@ -115,7 +119,9 @@ export function ApiKeysPage({ canWrite }: { canWrite: boolean }) {
       key: 'status',
       header: t.common.status,
       render: (k) => (
-        <span className={`text-xs font-medium ${k.revoked ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+        <span
+          className={`text-xs font-medium ${k.revoked ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}
+        >
           {k.revoked ? t.apiKeys.revoked : t.common.active}
         </span>
       ),
@@ -136,7 +142,7 @@ export function ApiKeysPage({ canWrite }: { canWrite: boolean }) {
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              void handleRevoke(k);
+              setRevokeTarget(k);
             }}
             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-[var(--border-default)] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
           >
@@ -186,23 +192,25 @@ export function ApiKeysPage({ canWrite }: { canWrite: boolean }) {
       />
 
       {rawKeyOnce && (
-        <div className="rounded-lg border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 p-4 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">{t.apiKeys.rawKeyNotice}</div>
-            <div className="mt-1 font-mono text-xs text-[var(--text-primary)] break-all">{rawKeyOnce}</div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              void navigator.clipboard.writeText(rawKeyOnce);
-              pushToast('info', t.common.copied);
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded border border-[var(--border-default)] bg-[var(--bg-surface)] cursor-pointer shrink-0"
-          >
-            <Copy className="w-3.5 h-3.5" />
-            {t.common.copy}
-          </button>
-        </div>
+        <StateBanner
+          tone="success"
+          title={t.apiKeys.rawKeyNotice}
+          message={rawKeyOnce}
+          className="font-mono break-all"
+          action={
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard.writeText(rawKeyOnce);
+                pushToast('info', t.common.copied);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-sans rounded border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] cursor-pointer shrink-0"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              {t.common.copy}
+            </button>
+          }
+        />
       )}
 
       {loadError && keys.length === 0 ? (
@@ -231,7 +239,11 @@ export function ApiKeysPage({ canWrite }: { canWrite: boolean }) {
         title={t.apiKeys.newKey}
         footer={
           <>
-            <button type="button" onClick={() => setDrawerOpen(false)} className="px-3.5 py-2 text-xs rounded-md border border-[var(--border-default)] cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              className="px-3.5 py-2 text-xs rounded-md border border-[var(--border-default)] cursor-pointer"
+            >
               {t.common.cancel}
             </button>
             <button
@@ -246,21 +258,19 @@ export function ApiKeysPage({ canWrite }: { canWrite: boolean }) {
         }
       >
         <div className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-              {lang === 'it' ? 'Nome chiave' : 'Key Name'}
-            </label>
+          <FormField id="cf-apikey-name" label={lang === 'it' ? 'Nome chiave' : 'Key Name'} required>
             <input
+              id="cf-apikey-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={lang === 'it' ? 'es. Integrazione ERP / CI' : 'CI Deployment Trigger'}
               className="w-full px-3 py-2 text-xs rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]"
             />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t.apiKeys.tier}</label>
+          </FormField>
+          <FormField id="cf-apikey-tier" label={t.apiKeys.tier}>
             <select
+              id="cf-apikey-tier"
               value={tier}
               onChange={(e) => setTier(e.target.value as RateLimitTier)}
               className="w-full px-3 py-2 text-xs rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]"
@@ -269,10 +279,17 @@ export function ApiKeysPage({ canWrite }: { canWrite: boolean }) {
               <option value="elevated">elevated (600 req/min)</option>
               <option value="enterprise">enterprise (2400 req/min)</option>
             </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-2">{t.apiKeys.scopes}</label>
-            <div className="grid grid-cols-2 gap-2">
+          </FormField>
+          <FormField
+            id="cf-apikey-scopes"
+            label={t.apiKeys.scopes}
+            hint={
+              lang === 'it'
+                ? 'Seleziona i permessi minimi necessari per il chiamante.'
+                : 'Select the minimum permissions required by this client.'
+            }
+          >
+            <div id="cf-apikey-scopes" className="grid grid-cols-2 gap-2 pt-0.5">
               {KEY_SCOPES.map((sc) => {
                 const checked = scopes.includes(sc);
                 return (
@@ -290,7 +307,7 @@ export function ApiKeysPage({ canWrite }: { canWrite: boolean }) {
                 );
               })}
             </div>
-          </div>
+          </FormField>
         </div>
       </RightDrawer>
 
@@ -351,6 +368,24 @@ export function ApiKeysPage({ canWrite }: { canWrite: boolean }) {
           </div>
         )}
       </RightDrawer>
+
+      <ConfirmDialog
+        open={Boolean(revokeTarget)}
+        title={lang === 'it' ? 'Revoca chiave API' : 'Revoke API Key'}
+        description={
+          revokeTarget
+            ? lang === 'it'
+              ? `Revocare la chiave "${revokeTarget.name}" (${revokeTarget.keyPrefix}...)? Tutte le integrazioni che utilizzano questo token verranno bloccate immediatamente.`
+              : `Revoke API key "${revokeTarget.name}" (${revokeTarget.keyPrefix}...)? Any integration using this token will immediately lose access.`
+            : ''
+        }
+        confirmLabel={t.apiKeys.revoke}
+        cancelLabel={t.common.cancel}
+        danger
+        busy={revoking}
+        onConfirm={handleConfirmRevoke}
+        onCancel={() => setRevokeTarget(null)}
+      />
     </div>
   );
 }

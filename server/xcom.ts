@@ -4,7 +4,7 @@ import type { ControlPlaneDb } from './db.js';
 import type { WorkflowXcomRecord, XcomValueType } from './types.js';
 import { validateWithZod, xcomEntrySchema } from './validation.js';
 
-const MAX_XCOM_PAYLOAD_BYTES = 32_768; // 32 KiB per key
+const MAX_XCOM_PAYLOAD_BYTES = 32_768;
 
 export interface ParsedXcomLine {
   key: string;
@@ -37,11 +37,6 @@ function parseScalarOrJson(raw: string): unknown {
   return trimmed;
 }
 
-/**
- * Parses structured XCom lines emitted on stdout by scripts or remote agents:
- *   1. `::cf-output key=archive_path value=/mnt/exports/out.zip`
- *   2. `::cf-xcom {"key":"rows_processed","value":420}`
- */
 export function parseXcomFromLine(rawLine: string): ParsedXcomLine | null {
   const trimmed = rawLine.trim();
   if (trimmed.startsWith('::cf-xcom ')) {
@@ -66,7 +61,6 @@ export function parseXcomFromLine(rawLine: string): ParsedXcomLine | null {
         value: parseScalarOrJson(match[2]),
       };
     }
-    // Also support shorthand `::cf-output my_key=my_value`
     const shortMatch = rest.match(/^([A-Za-z_][A-Za-z0-9_.-]{0,63})=(.*)$/);
     if (shortMatch) {
       return {
@@ -111,22 +105,17 @@ function toEnvSegment(input: string): string {
     .slice(0, 48);
 }
 
-/**
- * Typed Workflow XCom (Cross-Communication) Bus for DAG jobs.
- * Persists validated, secret-redacted typed outputs from upstream nodes and
- * automatically injects them into downstream DAG child job environments.
- */
 export class XcomService {
   constructor(private readonly store: ControlPlaneDb) {}
 
-  public recordOutput(params: {
+  public async recordOutput(params: {
     workflowRunId: string;
     runId: string;
     jobId: string;
     key: string;
     value: unknown;
     redactValues?: string[];
-  }): WorkflowXcomRecord | null {
+  }): Promise<WorkflowXcomRecord | null> {
     const validated = validateWithZod(xcomEntrySchema, { key: params.key, value: params.value });
     if (!validated.ok) return null;
 
@@ -138,30 +127,19 @@ export class XcomService {
 
     const id = `xcom_${crypto.randomBytes(6).toString('hex')}`;
     const valueType = inferValueType(safeValue);
-    const now = new Date().toISOString();
+    const now = new Date();
 
-    this.store.db
-      .prepare(
-        `INSERT INTO workflow_xcom (id, workflow_run_id, run_id, job_id, key, value_type, payload_json, redacted, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(workflow_run_id, job_id, key) DO UPDATE SET
-           run_id = excluded.run_id,
-           value_type = excluded.value_type,
-           payload_json = excluded.payload_json,
-           redacted = excluded.redacted,
-           created_at = excluded.created_at`
-      )
-      .run(
-        id,
-        params.workflowRunId,
-        params.runId,
-        params.jobId,
-        validated.data.key,
-        valueType,
-        payloadJson,
-        redacted ? 1 : 0,
-        now
-      );
+    await this.store.repos.dagXcom.upsertXcom({
+      id,
+      workflowRunId: params.workflowRunId,
+      runId: params.runId,
+      jobId: params.jobId,
+      key: validated.data.key,
+      valueType,
+      payloadJson,
+      redacted: redacted ? 1 : 0,
+      createdAt: now,
+    });
 
     return {
       id,
@@ -172,17 +150,17 @@ export class XcomService {
       valueType,
       value: safeValue,
       redacted,
-      createdAt: now,
+      createdAt: now.toISOString(),
     };
   }
 
-  public captureFromLogLine(params: {
+  public async captureFromLogLine(params: {
     workflowRunId?: string | null;
     runId: string;
     jobId: string;
     line: string;
     redactValues?: string[];
-  }): WorkflowXcomRecord | null {
+  }): Promise<WorkflowXcomRecord | null> {
     if (!params.workflowRunId) return null;
     const parsed = parseXcomFromLine(params.line);
     if (!parsed) return null;
@@ -196,41 +174,18 @@ export class XcomService {
     });
   }
 
-  public listByWorkflow(workflowRunId: string): WorkflowXcomRecord[] {
-    const rows = this.store.db
-      .prepare(
-        `SELECT x.*, j.name as job_name, j.slug as job_slug
-         FROM workflow_xcom x
-         LEFT JOIN jobs j ON j.id = x.job_id
-         WHERE x.workflow_run_id = ?
-         ORDER BY x.created_at ASC`
-      )
-      .all(workflowRunId) as Array<Record<string, unknown>>;
-    return rows.map(mapXcomRow);
+  public async listByWorkflow(workflowRunId: string): Promise<WorkflowXcomRecord[]> {
+    const rows = await this.store.repos.dagXcom.listXcomByWorkflow(workflowRunId);
+    return rows.map(mapXcomRepoRow);
   }
 
-  public listByRun(runId: string): WorkflowXcomRecord[] {
-    const rows = this.store.db
-      .prepare(
-        `SELECT x.*, j.name as job_name, j.slug as job_slug
-         FROM workflow_xcom x
-         LEFT JOIN jobs j ON j.id = x.job_id
-         WHERE x.run_id = ?
-         ORDER BY x.created_at ASC`
-      )
-      .all(runId) as Array<Record<string, unknown>>;
-    return rows.map(mapXcomRow);
+  public async listByRun(runId: string): Promise<WorkflowXcomRecord[]> {
+    const rows = await this.store.repos.dagXcom.listXcomByRun(runId);
+    return rows.map(mapXcomRepoRow);
   }
 
-  /**
-   * Builds environment variables containing all upstream XCom outputs for a downstream DAG node.
-   * Exposes both:
-   *  - `CRONFORGE_XCOM_<PARENT_SLUG>_<KEY>`
-   *  - `CRONFORGE_XCOM_<KEY>` (latest upstream key)
-   *  - `CRONFORGE_XCOM_JSON` (full typed JSON dictionary grouped by parent job slug)
-   */
-  public buildDownstreamEnv(workflowRunId: string): Record<string, string> {
-    const items = this.listByWorkflow(workflowRunId);
+  public async buildDownstreamEnv(workflowRunId: string): Promise<Record<string, string>> {
+    const items = await this.listByWorkflow(workflowRunId);
     if (items.length === 0) return {};
 
     const env: Record<string, string> = {};
@@ -257,26 +212,40 @@ export class XcomService {
   }
 }
 
-function mapXcomRow(row: Record<string, unknown>): WorkflowXcomRecord {
+function mapXcomRepoRow(row: {
+  id: string;
+  workflowRunId: string;
+  runId: string;
+  jobId: string;
+  jobName: string | null;
+  jobSlug: string | null;
+  key: string;
+  valueType: string;
+  payloadJson: string;
+  redacted: number;
+  createdAt: string;
+}): WorkflowXcomRecord {
   let value: unknown = null;
   try {
-    value = JSON.parse(String(row.payload_json ?? 'null'));
+    value = JSON.parse(row.payloadJson);
   } catch {
-    value = String(row.payload_json ?? '');
+    value = row.payloadJson;
   }
-  const vt = String(row.value_type ?? 'string');
-  const valueType: XcomValueType = vt === 'number' || vt === 'boolean' || vt === 'json' ? vt : 'string';
+  const valueType: XcomValueType =
+    row.valueType === 'number' || row.valueType === 'boolean' || row.valueType === 'json'
+      ? row.valueType
+      : 'string';
   return {
-    id: String(row.id),
-    workflowRunId: String(row.workflow_run_id),
-    runId: String(row.run_id),
-    jobId: String(row.job_id),
-    jobName: row.job_name ? String(row.job_name) : undefined,
-    jobSlug: row.job_slug ? String(row.job_slug) : undefined,
-    key: String(row.key),
+    id: row.id,
+    workflowRunId: row.workflowRunId,
+    runId: row.runId,
+    jobId: row.jobId,
+    jobName: row.jobName ?? undefined,
+    jobSlug: row.jobSlug ?? undefined,
+    key: row.key,
     valueType,
     value,
     redacted: Boolean(row.redacted),
-    createdAt: String(row.created_at),
+    createdAt: row.createdAt,
   };
 }

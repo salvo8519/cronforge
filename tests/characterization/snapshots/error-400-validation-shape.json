@@ -1,0 +1,6 @@
+{
+  "status": 400,
+  "api_version": "v1",
+  "success": false,
+  "errorCode": "INVALID_CRON"
+}

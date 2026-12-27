@@ -32,9 +32,8 @@ async function api<T = unknown>(
 describe('Schedule Policies: Holidays, Blackout Windows & Misfire Engine', () => {
   before(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronforge-sched-test-'));
-    const dbPath = path.join(tmpDir, 'cronforge-sched.db');
-    platform = createPlatform({
-      dbPath,
+    platform = await createPlatform({
+      memory: true,
       masterKey: crypto.randomBytes(32).toString('hex'),
       startScheduler: false,
     });
@@ -58,7 +57,7 @@ describe('Schedule Policies: Holidays, Blackout Windows & Misfire Engine', () =>
 
   after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    platform.close();
+    await platform.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -217,7 +216,7 @@ describe('Schedule Policies: Holidays, Blackout Windows & Misfire Engine', () =>
 
   it('4. CronScheduler enforces SKIP, RUN_ONCE, and CATCH_UP misfire policies with audit events', async () => {
     // Pause all seeded jobs so our synthetic scheduler tick only evaluates our 3 test jobs
-    platform.store.db.prepare("UPDATE jobs SET status = 'PAUSED', next_run_at = NULL").run();
+    await platform.store.handle.executeRaw("UPDATE jobs SET status = 'PAUSED', next_run_at = NULL");
 
     const makeJob = async (name: string, misfirePolicy: 'SKIP' | 'RUN_ONCE' | 'CATCH_UP') => {
       const res = await api<{ id: string }>('/api/v1/jobs', {
@@ -253,9 +252,10 @@ describe('Schedule Policies: Holidays, Blackout Windows & Misfire Engine', () =>
     const missed = countMissedCronRuns('*/5 * * * *', scheduledIso, nowDate, 'UTC', undefined, 5);
     assert.equal(missed.length, 5);
 
-    platform.store.db
-      .prepare('UPDATE jobs SET next_run_at = ? WHERE id IN (?, ?, ?)')
-      .run(scheduledIso, skipJobId, onceJobId, catchUpJobId);
+    await platform.store.handle.executeRaw(
+      'UPDATE jobs SET next_run_at = $1::timestamptz WHERE id IN ($2, $3, $4)',
+      [scheduledIso, skipJobId, onceJobId, catchUpJobId]
+    );
 
     // Run a single deterministic scheduler tick at nowDate
     await platform.scheduler.tick(nowDate);
@@ -263,25 +263,28 @@ describe('Schedule Policies: Holidays, Blackout Windows & Misfire Engine', () =>
     // Wait briefly for spawned echo runs to persist
     await new Promise((r) => setTimeout(r, 400));
 
-    const countRuns = (jobId: string) =>
-      (
-        platform.store.db.prepare('SELECT COUNT(*) as c FROM job_runs WHERE job_id = ?').get(jobId) as { c: number }
-      ).c;
+    const countRuns = async (jobId: string) => {
+      const res = await platform.store.handle.executeRaw('SELECT COUNT(*)::int AS c FROM job_runs WHERE job_id = $1', [
+        jobId,
+      ]);
+      return Number(res.rows[0]?.c ?? 0);
+    };
 
-    const auditActions = (jobId: string) =>
-      (
-        platform.store.db
-          .prepare('SELECT action FROM audit_logs WHERE resource_id = ? ORDER BY id ASC')
-          .all(jobId) as Array<{ action: string }>
-      ).map((r) => r.action);
+    const auditActions = async (jobId: string) => {
+      const res = await platform.store.handle.executeRaw(
+        'SELECT action FROM audit_logs WHERE resource_id = $1 ORDER BY id ASC',
+        [jobId]
+      );
+      return res.rows.map((r) => String(r.action));
+    };
 
-    assert.equal(countRuns(skipJobId), 0, 'SKIP policy must not execute missed run');
-    assert.ok(auditActions(skipJobId).includes('SCHEDULER_MISFIRE_SKIPPED'));
+    assert.equal(await countRuns(skipJobId), 0, 'SKIP policy must not execute missed run');
+    assert.ok((await auditActions(skipJobId)).includes('SCHEDULER_MISFIRE_SKIPPED'));
 
-    assert.equal(countRuns(onceJobId), 1, 'RUN_ONCE policy must execute exactly 1 recovery run');
-    assert.ok(auditActions(onceJobId).includes('SCHEDULER_MISFIRE_RUN_ONCE'));
+    assert.equal(await countRuns(onceJobId), 1, 'RUN_ONCE policy must execute exactly 1 recovery run');
+    assert.ok((await auditActions(onceJobId)).includes('SCHEDULER_MISFIRE_RUN_ONCE'));
 
-    assert.equal(countRuns(catchUpJobId), 5, 'CATCH_UP policy must replay missed runs capped at 5');
-    assert.ok(auditActions(catchUpJobId).includes('SCHEDULER_MISFIRE_CATCH_UP'));
+    assert.equal(await countRuns(catchUpJobId), 5, 'CATCH_UP policy must replay missed runs capped at 5');
+    assert.ok((await auditActions(catchUpJobId)).includes('SCHEDULER_MISFIRE_CATCH_UP'));
   });
 });

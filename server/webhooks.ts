@@ -48,11 +48,10 @@ export function verifyWebhookSignature(
   return crypto.timingSafeEqual(a, b);
 }
 
-function computeNextRetryIso(attemptCount: number): string {
-  // Exponential backoff: 15s, 30s, 60s, 120s + up to 20% jitter
+function computeNextRetryDate(attemptCount: number): Date {
   const baseMs = 15_000 * Math.pow(2, Math.max(0, attemptCount - 1));
   const jitterMs = Math.floor(Math.random() * baseMs * 0.2);
-  return new Date(Date.now() + Math.min(baseMs + jitterMs, 300_000)).toISOString();
+  return new Date(Date.now() + Math.min(baseMs + jitterMs, 300_000));
 }
 
 async function runWithConcurrency<T>(
@@ -80,25 +79,11 @@ export class WebhookService {
     private readonly kms: KmsService
   ) {}
 
-  /**
-   * Dispatches an event to all matching enabled webhooks concurrently (bounded parallelism)
-   * so one slow subscriber cannot stall other subscribers. Failed deliveries are automatically
-   * queued with exponential backoff retry timestamps.
-   */
   public async dispatchEvent(event: WebhookEventType, payload: Record<string, unknown>): Promise<void> {
-    const rows = this.store.db
-      .prepare('SELECT id, name, url, events_json, secret_ciphertext FROM webhooks WHERE enabled = 1')
-      .all() as Array<{
-      id: string;
-      name: string;
-      url: string;
-      events_json: string;
-      secret_ciphertext: string;
-    }>;
-
+    const rows = await this.store.repos.operations.listEnabledWebhooks();
     const matching = rows.filter((wh) => {
       try {
-        const subscribed = JSON.parse(wh.events_json) as string[];
+        const subscribed = JSON.parse(wh.eventsJson) as string[];
         return subscribed.includes(event);
       } catch {
         return false;
@@ -106,29 +91,23 @@ export class WebhookService {
     });
 
     await runWithConcurrency(matching, MAX_PARALLEL_DELIVERIES, async (wh) => {
-      await this.deliverOne(wh, event, payload, { maxAttempts: DEFAULT_MAX_ATTEMPTS });
+      await this.deliverOne(
+        { id: wh.id, url: wh.url, secretCiphertext: wh.secretCiphertext },
+        event,
+        payload,
+        { maxAttempts: DEFAULT_MAX_ATTEMPTS }
+      );
     });
   }
 
   public async testWebhook(webhookId: string): Promise<WebhookDeliveryRecord> {
-    const wh = this.store.db
-      .prepare('SELECT id, name, url, events_json, secret_ciphertext FROM webhooks WHERE id = ?')
-      .get(webhookId) as
-      | {
-          id: string;
-          name: string;
-          url: string;
-          events_json: string;
-          secret_ciphertext: string;
-        }
-      | undefined;
-
+    const wh = await this.store.repos.operations.getWebhookById(webhookId);
     if (!wh) {
       throw new Error('Webhook not found');
     }
 
     return this.deliverOne(
-      wh,
+      { id: wh.id, url: wh.url, secretCiphertext: wh.secretCiphertext },
       'job.succeeded',
       {
         test: true,
@@ -139,10 +118,6 @@ export class WebhookService {
     );
   }
 
-  /**
-   * Sends a one-shot signed completion callback for async API job dispatch (`POST /api/v1/jobs/:id/dispatch`).
-   * Enforces the same outbound URL safety and manual redirect blocking as webhooks.
-   */
   public async deliverRunCallback(
     callbackUrl: string,
     payload: Record<string, unknown>
@@ -190,45 +165,18 @@ export class WebhookService {
     }
   }
 
-  /**
-   * Processes due failed webhook deliveries whose `next_retry_at <= now` concurrently.
-   */
   public async processDueRetries(): Promise<number> {
     if (this.retryInFlight) return 0;
     this.retryInFlight = true;
     try {
-      const nowIso = new Date().toISOString();
-      const due = this.store.db
-        .prepare(
-          `SELECT d.id, d.webhook_id, d.event, d.payload_json, d.attempt_count, d.max_attempts,
-                  w.url, w.secret_ciphertext
-           FROM webhook_deliveries d
-           JOIN webhooks w ON w.id = d.webhook_id
-           WHERE d.success = 0
-             AND w.enabled = 1
-             AND d.next_retry_at IS NOT NULL
-             AND d.next_retry_at <= ?
-             AND d.attempt_count < d.max_attempts
-           ORDER BY d.next_retry_at ASC
-           LIMIT 25`
-        )
-        .all(nowIso) as Array<{
-        id: string;
-        webhook_id: string;
-        event: string;
-        payload_json: string | null;
-        attempt_count: number;
-        max_attempts: number;
-        url: string;
-        secret_ciphertext: string;
-      }>;
+      const due = await this.store.repos.operations.listDueWebhookRetries(new Date(), 25);
 
       let processed = 0;
       await runWithConcurrency(due, MAX_PARALLEL_DELIVERIES, async (row) => {
         processed += 1;
         let parsedPayload: Record<string, unknown> = {};
         try {
-          parsedPayload = row.payload_json ? (JSON.parse(row.payload_json) as Record<string, unknown>) : {};
+          parsedPayload = row.payloadJson ? (JSON.parse(row.payloadJson) as Record<string, unknown>) : {};
         } catch {
           parsedPayload = {};
         }
@@ -242,7 +190,7 @@ export class WebhookService {
   }
 
   private async executeHttpAttempt(
-    wh: { url: string; secret_ciphertext: string },
+    wh: { url: string; secretCiphertext: string },
     deliveryId: string,
     event: string,
     payload: Record<string, unknown>
@@ -269,7 +217,7 @@ export class WebhookService {
     let signatureHeader = '';
 
     try {
-      const secret = this.kms.decrypt(wh.secret_ciphertext);
+      const secret = await this.kms.decrypt(wh.secretCiphertext);
       signatureHeader = signWebhookPayload(secret, timestamp, bodyJson);
 
       const safeUrl = await assertSafeOutboundUrl(wh.url);
@@ -314,41 +262,35 @@ export class WebhookService {
   }
 
   private async deliverOne(
-    wh: { id: string; url: string; secret_ciphertext: string },
+    wh: { id: string; url: string; secretCiphertext: string },
     event: string,
     payload: Record<string, unknown>,
     opts: { maxAttempts: number }
   ): Promise<WebhookDeliveryRecord> {
-    const now = new Date().toISOString();
+    const now = new Date();
     const deliveryId = `whd_${crypto.randomBytes(8).toString('hex')}`;
     const result = await this.executeHttpAttempt(wh, deliveryId, event, payload);
 
     const maxAttempts = Math.max(1, opts.maxAttempts);
     const shouldRetry = !result.success && maxAttempts > 1;
-    const nextRetryAt = shouldRetry ? computeNextRetryIso(1) : null;
+    const nextRetryDate = shouldRetry ? computeNextRetryDate(1) : null;
     const payloadJson = shouldRetry ? JSON.stringify(payload) : null;
 
-    this.store.db
-      .prepare(
-        `INSERT INTO webhook_deliveries (
-           id, webhook_id, event, status_code, success, response_preview, signature_header,
-           duration_ms, payload_json, attempt_count, max_attempts, next_retry_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
-      )
-      .run(
-        deliveryId,
-        wh.id,
-        event,
-        result.statusCode,
-        result.success ? 1 : 0,
-        result.responsePreview,
-        result.signatureHeader,
-        result.durationMs,
-        payloadJson,
-        maxAttempts,
-        nextRetryAt,
-        now
-      );
+    await this.store.repos.operations.insertWebhookDelivery({
+      id: deliveryId,
+      webhookId: wh.id,
+      event,
+      statusCode: result.statusCode,
+      success: result.success ? 1 : 0,
+      responsePreview: result.responsePreview,
+      signatureHeader: result.signatureHeader,
+      durationMs: result.durationMs,
+      payloadJson,
+      attemptCount: 1,
+      maxAttempts,
+      nextRetryAt: nextRetryDate,
+      createdAt: now,
+    });
 
     return {
       id: deliveryId,
@@ -361,52 +303,43 @@ export class WebhookService {
       durationMs: result.durationMs,
       attemptCount: 1,
       maxAttempts,
-      nextRetryAt,
-      createdAt: now,
+      nextRetryAt: nextRetryDate ? nextRetryDate.toISOString() : null,
+      createdAt: now.toISOString(),
     };
   }
 
   private async retryExistingDelivery(
     row: {
       id: string;
-      webhook_id: string;
+      webhookId: string;
       event: string;
-      attempt_count: number;
-      max_attempts: number;
+      attemptCount: number;
+      maxAttempts: number;
       url: string;
-      secret_ciphertext: string;
+      secretCiphertext: string;
+      payloadJson: string | null;
     },
     payload: Record<string, unknown>
   ): Promise<void> {
-    const nextAttempt = row.attempt_count + 1;
+    const nextAttempt = row.attemptCount + 1;
     const result = await this.executeHttpAttempt(
-      { url: row.url, secret_ciphertext: row.secret_ciphertext },
+      { url: row.url, secretCiphertext: row.secretCiphertext },
       row.id,
       row.event,
       payload
     );
-    const canRetryAgain = !result.success && nextAttempt < row.max_attempts;
-    const nextRetryAt = canRetryAgain ? computeNextRetryIso(nextAttempt) : null;
+    const canRetryAgain = !result.success && nextAttempt < row.maxAttempts;
+    const nextRetryDate = canRetryAgain ? computeNextRetryDate(nextAttempt) : null;
 
-    this.store.db
-      .prepare(
-        `UPDATE webhook_deliveries
-         SET status_code = ?, success = ?, response_preview = ?, signature_header = ?,
-             duration_ms = ?, attempt_count = ?, next_retry_at = ?,
-             payload_json = CASE WHEN ? = 1 OR ? IS NULL THEN NULL ELSE payload_json END
-         WHERE id = ?`
-      )
-      .run(
-        result.statusCode,
-        result.success ? 1 : 0,
-        result.responsePreview,
-        result.signatureHeader,
-        result.durationMs,
-        nextAttempt,
-        nextRetryAt,
-        result.success ? 1 : 0,
-        nextRetryAt,
-        row.id
-      );
+    await this.store.repos.operations.updateWebhookDelivery(row.id, {
+      statusCode: result.statusCode,
+      success: result.success ? 1 : 0,
+      responsePreview: result.responsePreview,
+      signatureHeader: result.signatureHeader,
+      durationMs: result.durationMs,
+      attemptCount: nextAttempt,
+      nextRetryAt: nextRetryDate,
+      payloadJson: result.success || !nextRetryDate ? null : row.payloadJson,
+    });
   }
 }

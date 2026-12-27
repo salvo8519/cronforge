@@ -7,7 +7,6 @@ import {
   KeyRound,
   Radio,
   RefreshCw,
-  RotateCcw,
   ShieldAlert,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
@@ -22,7 +21,7 @@ import type {
 import { DataTable, type DataTableColumn } from '../ui/DataTable';
 import { GarageStoragePanel, JetStreamTopologyPanel } from '../HighScalePanels';
 import { SectionCard } from '../ui/PageHeader';
-import { ConfirmModal } from '../ui/RightDrawer';
+import { StateBanner } from '../ui/StateBanner';
 import { formatDateTime } from '../ui/StatusText';
 import { useToast } from '../ui/ToastContext';
 
@@ -325,21 +324,32 @@ function SchemaMigrationsPanel({ canWrite, lang }: { canWrite: boolean; lang: 'i
   const { pushToast } = useToast();
   const [status, setStatus] = useState<MigrationStatusReport | null>(null);
   const [modelsCount, setModelsCount] = useState(0);
-  const [repoInfo, setRepoInfo] = useState<{ dialect: string; connected: boolean; schemaVersion: number } | null>(null);
+  const [repoInfo, setRepoInfo] = useState<{
+    ok: boolean;
+    driver: string;
+    serverVersion: string | null;
+    latencyMs: number;
+    appliedMigrations: number;
+  } | null>(null);
   const [verifyResult, setVerifyResult] = useState<{
     valid: boolean;
     modelChecks: Array<{ model: string; valid: boolean; error: string | null }>;
     issues: string[];
   } | null>(null);
   const [verifying, setVerifying] = useState(false);
-  const [confirmRollback, setConfirmRollback] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const loadMigrations = useCallback(async () => {
     try {
       const res = await apiRequest<{
         status: MigrationStatusReport;
-        repository: { dialect: string; connected: boolean; schemaVersion: number };
+        repository: {
+          ok: boolean;
+          driver: string;
+          serverVersion: string | null;
+          latencyMs: number;
+          appliedMigrations: number;
+        };
         registeredModels: string[];
       }>('/api/v1/security/migrations');
       setStatus(res.status);
@@ -391,28 +401,6 @@ function SchemaMigrationsPanel({ canWrite, lang }: { canWrite: boolean; lang: 'i
       pushToast('error', err instanceof Error ? err.message : 'Verification failed');
     } finally {
       setVerifying(false);
-    }
-  };
-
-  const handleRollback = async () => {
-    setBusy(true);
-    setConfirmRollback(false);
-    try {
-      const res = await apiRequest<{ rolledBackVersion: number; rolledBackName: string }>('/api/v1/security/migrations/rollback', {
-        method: 'POST',
-        body: { confirm: true },
-      });
-      pushToast(
-        'info',
-        lang === 'it'
-          ? `Rollback completato: v${res.rolledBackVersion} (${res.rolledBackName})`
-          : `Rolled back migration v${res.rolledBackVersion} (${res.rolledBackName})`
-      );
-      await loadMigrations();
-    } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'Rollback failed');
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -476,8 +464,8 @@ function SchemaMigrationsPanel({ canWrite, lang }: { canWrite: boolean; lang: 'i
       title={lang === 'it' ? 'Migrazioni Schema Database & Registro Modelli Zod' : 'Database Schema Migrations & Zod Model Registry'}
       description={
         lang === 'it'
-          ? 'Gestore migrazioni versionato SQLite/PostgreSQL con verifica checksum SHA-256 anti-drift, rollback controllato e validazione stretta di tutti i data model.'
-          : 'Versioned SQLite/PostgreSQL migration engine with SHA-256 tamper/drift detection, controlled rollback, and strict Zod validation across domain models.'
+          ? 'Gestore migrazioni forward-only PostgreSQL 18 con advisory lock, verifica checksum SHA-256 anti-drift e validazione stretta di tutti i data model Zod.'
+          : 'Forward-only PostgreSQL 18 migration engine with advisory lock, SHA-256 tamper/drift detection, and strict Zod validation across domain models.'
       }
       headerRight={
         <div className="flex items-center gap-2 flex-wrap">
@@ -500,17 +488,6 @@ function SchemaMigrationsPanel({ canWrite, lang }: { canWrite: boolean; lang: 'i
               {lang === 'it' ? `Applica Pendenti (${status.pendingCount})` : `Apply Pending (${status.pendingCount})`}
             </button>
           )}
-          {canWrite && status && status.currentVersion > 1 && status.dialect === 'sqlite' && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setConfirmRollback(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-[var(--border-default)] text-amber-700 dark:text-amber-400 hover:bg-amber-500/10 cursor-pointer disabled:opacity-50"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              {lang === 'it' ? `Rollback v${status.currentVersion}` : `Rollback v${status.currentVersion}`}
-            </button>
-          )}
         </div>
       }
     >
@@ -526,7 +503,9 @@ function SchemaMigrationsPanel({ canWrite, lang }: { canWrite: boolean; lang: 'i
             <div className="p-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]">
               <div className="text-[11px] text-[var(--text-muted)]">Repository Health</div>
               <div className="mt-0.5 font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-                {repoInfo ? `${repoInfo.dialect.toUpperCase()} · ${repoInfo.connected ? 'CONNECTED' : 'OFFLINE'}` : status.dialect.toUpperCase()}
+                {repoInfo
+                  ? `${repoInfo.driver.toUpperCase()} ${repoInfo.serverVersion ?? ''} · ${repoInfo.ok ? 'CONNECTED' : 'OFFLINE'}`
+                  : (status.activeDialect ?? status.dialect ?? 'postgres').toUpperCase()}
               </div>
             </div>
             <div className="p-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)]">
@@ -542,48 +521,29 @@ function SchemaMigrationsPanel({ canWrite, lang }: { canWrite: boolean; lang: 'i
                   status.integrityOk ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                 }`}
               >
-                {status.integrityOk ? 'VERIFIED (SHA-256)' : `DRIFT (${status.driftDetails.length})`}
+                {status.integrityOk ? 'VERIFIED (SHA-256)' : `DRIFT (${status.driftDetails?.length ?? 1})`}
               </div>
             </div>
           </div>
 
           {verifyResult && (
-            <div
-              className={`px-3 py-2 rounded-md border font-mono text-[11px] ${
+            <StateBanner
+              tone={verifyResult.valid ? 'success' : 'danger'}
+              message={
                 verifyResult.valid
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
-                  : 'border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-300'
-              }`}
-            >
-              {verifyResult.valid
-                ? `Integrity verified · ${verifyResult.modelChecks.length}/${verifyResult.modelChecks.length} persisted settings pass Zod schema validation`
-                : `Drift/Validation issues: ${[
-                    ...verifyResult.issues,
-                    ...verifyResult.modelChecks.filter((m) => !m.valid).map((m) => `${m.model}: ${m.error}`),
-                  ].join(' | ')}`}
-            </div>
+                  ? `Integrity verified · ${verifyResult.modelChecks.length}/${verifyResult.modelChecks.length} persisted settings pass Zod schema validation`
+                  : `Drift/Validation issues: ${[
+                      ...verifyResult.issues,
+                      ...verifyResult.modelChecks.filter((m) => !m.valid).map((m) => `${m.model}: ${m.error}`),
+                    ].join(' | ')}`
+              }
+              className="font-mono"
+            />
           )}
 
           <DataTable columns={cols} rows={status.applied} rowKey={(m) => `${m.dialect}-${m.version}`} emptyMessage="—" />
         </div>
       )}
-
-      <ConfirmModal
-        open={confirmRollback}
-        title={lang === 'it' ? 'Conferma Rollback Migrazione Schema' : 'Confirm Schema Migration Rollback'}
-        description={
-          status
-            ? lang === 'it'
-              ? `Vuoi eseguire il rollback controllato della migrazione v${status.currentVersion}? Potrai riapplicarla in qualsiasi momento tramite "Applica Pendenti".`
-              : `Roll back schema migration v${status.currentVersion}? You can re-apply it at any time via "Apply Pending".`
-            : ''
-        }
-        confirmLabel={lang === 'it' ? 'Esegui Rollback' : 'Run Rollback'}
-        cancelLabel={lang === 'it' ? 'Annulla' : 'Cancel'}
-        danger
-        onConfirm={() => void handleRollback()}
-        onCancel={() => setConfirmRollback(false)}
-      />
     </SectionCard>
   );
 }

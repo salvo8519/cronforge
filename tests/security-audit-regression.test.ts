@@ -24,7 +24,7 @@ import { signWebhookPayload } from '../server/webhooks.js';
 function createTestPlatform() {
   const masterKey = crypto.randomBytes(32).toString('hex');
   return createPlatform({
-    dbPath: ':memory:',
+    memory: true,
     masterKey,
     startScheduler: false,
   });
@@ -108,10 +108,10 @@ test('Security PoC 3: Garage S3 blocks IPv4-mapped IPv6 metadata endpoints and r
   await new Promise<void>((resolve) => redirectServer.listen(0, '127.0.0.1', () => resolve()));
   const { port } = redirectServer.address() as AddressInfo;
 
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   try {
     const garage = new GarageStorageService(platform.store, platform.kms);
-    garage.updateConfig({
+    await garage.updateConfig({
       enabled: true,
       endpoint: `http://127.0.0.1:${port}`,
       region: 'garage',
@@ -133,7 +133,7 @@ test('Security PoC 3: Garage S3 blocks IPv4-mapped IPv6 metadata endpoints and r
       /redirect/i
     );
   } finally {
-    platform.close();
+    await platform.close();
     await new Promise<void>((resolve) => redirectServer.close(() => resolve()));
   }
 });
@@ -142,7 +142,7 @@ test('Security PoC 4: Connector test enforces secrets:read permission and redact
   const prevPwd = process.env.CRONFORGE_INITIAL_ADMIN_PASSWORD;
   const testAdminPwd = 'TestAdmin!Audit2026';
   process.env.CRONFORGE_INITIAL_ADMIN_PASSWORD = testAdminPwd;
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   const server = http.createServer(platform.app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -250,13 +250,13 @@ test('Security PoC 4: Connector test enforces secrets:read permission and redact
     } else {
       process.env.CRONFORGE_INITIAL_ADMIN_PASSWORD = prevPwd;
     }
-    platform.close();
+    await platform.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
 
-test('Security PoC 5: Async callback HMAC uses HKDF-derived subkey, never raw KMS master key', () => {
-  const platform = createTestPlatform();
+test('Security PoC 5: Async callback HMAC uses HKDF-derived subkey, never raw KMS master key', async () => {
+  const platform = await createTestPlatform();
   try {
     const rawMasterHex = platform.store.kmsConfig.masterKey.toString('hex');
     const derivedKeyHex = Buffer.from(
@@ -280,12 +280,12 @@ test('Security PoC 5: Async callback HMAC uses HKDF-derived subkey, never raw KM
     assert.equal(webhooksSrc.includes("kmsConfig.masterKey.toString('hex')"), false);
     assert.equal(webhooksSrc.includes('cronforge-callback-hmac-v1'), true);
   } finally {
-    platform.close();
+    await platform.close();
   }
 });
 
 test('Security PoC 6: Agent enrollment endpoint enforces IP rate limiting (429 after burst)', async () => {
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   const server = http.createServer(platform.app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -312,7 +312,7 @@ test('Security PoC 6: Agent enrollment endpoint enforces IP rate limiting (429 a
     }
     assert.equal(sawRateLimit, true, 'Expected 429 ENROLL_RATE_LIMITED after >20 enrollment attempts');
   } finally {
-    platform.close();
+    await platform.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -321,7 +321,7 @@ test('Security PoC 7: Artifact MIME sanitization, run_logs SSE ticket scope, CSR
   const prevPwd = process.env.CRONFORGE_INITIAL_ADMIN_PASSWORD;
   const testAdminPwd = 'TestAdmin!Audit2026B';
   process.env.CRONFORGE_INITIAL_ADMIN_PASSWORD = testAdminPwd;
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   const server = http.createServer(platform.app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -428,7 +428,7 @@ test('Security PoC 7: Artifact MIME sanitization, run_logs SSE ticket scope, CSR
     } else {
       process.env.CRONFORGE_INITIAL_ADMIN_PASSWORD = prevPwd;
     }
-    platform.close();
+    await platform.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

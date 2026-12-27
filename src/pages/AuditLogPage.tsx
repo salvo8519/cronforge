@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Lock, ShieldCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Lock, ShieldCheck } from 'lucide-react';
 import { apiRequest, apiRequestWithMeta } from '../lib/api';
 import { useI18n } from '../i18n/translations';
+import { usePaginatedQuery } from '../hooks/usePaginatedQuery';
 import type { AuditItem, AuditMerkleIntegrityReport } from '../types';
 import { DataTable, FilterBar, TablePagination, type DataTableColumn } from '../components/ui/DataTable';
 import { PageHeader, SectionCard } from '../components/ui/PageHeader';
 import { DetailInspector, RightDrawer } from '../components/ui/RightDrawer';
+import { StateBanner } from '../components/ui/StateBanner';
 import { formatDateTime } from '../components/ui/StatusText';
 import { useToast } from '../components/ui/ToastContext';
 
@@ -22,46 +24,48 @@ interface ChainVerification {
 export function AuditLogPage() {
   const { t, lang } = useI18n();
   const { pushToast } = useToast();
-  const [logs, setLogs] = useState<AuditItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
   const [verification, setVerification] = useState<ChainVerification | null>(null);
   const [sealing, setSealing] = useState(false);
-  const [search, setSearch] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [searchInput, setSearchInput] = useState('');
   const [resourceFilter, setResourceFilter] = useState('all');
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
   const [inspectRow, setInspectRow] = useState<AuditItem | null>(null);
 
-  useEffect(() => {
-    const handle = setTimeout(() => setDebouncedSearch(search.trim()), 220);
-    return () => clearTimeout(handle);
-  }, [search]);
-
-  const loadLogs = useCallback(async () => {
-    setLoading(true);
-    try {
+  const query = usePaginatedQuery<AuditItem>(
+    async ({ page, pageSize, search }) => {
       const qs = new URLSearchParams({
         page: String(page),
         pageSize: String(pageSize),
       });
       if (resourceFilter !== 'all') qs.set('resourceType', resourceFilter);
-      if (debouncedSearch) qs.set('q', debouncedSearch);
+      if (search) qs.set('q', search);
 
       const { data, meta } = await apiRequestWithMeta<AuditItem[]>(`/api/v1/audit?${qs.toString()}`);
-      setLogs(data);
-      setTotal(typeof meta?.total === 'number' ? meta.total : data.length);
-    } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'Failed to load audit log');
-    } finally {
-      setLoading(false);
-    }
-  }, [page, pageSize, resourceFilter, debouncedSearch, pushToast]);
+      const total = typeof meta?.total === 'number' ? meta.total : data.length;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      return {
+        items: data,
+        pagination: { page, pageSize, total, totalPages },
+      };
+    },
+    [resourceFilter],
+    { initialPage: 1, initialPageSize: 20 },
+  );
 
   useEffect(() => {
-    void loadLogs();
-  }, [loadLogs]);
+    const handle = setTimeout(() => {
+      const trimmed = searchInput.trim();
+      if (trimmed !== query.search) {
+        query.setSearch(trimmed);
+      }
+    }, 220);
+    return () => clearTimeout(handle);
+  }, [searchInput, query.search, query.setSearch]);
+
+  useEffect(() => {
+    if (query.error) {
+      pushToast('error', query.error.message || 'Failed to load audit log');
+    }
+  }, [query.error, pushToast]);
 
   const handleVerifyChain = async () => {
     try {
@@ -88,7 +92,7 @@ export function AuditLogPage() {
             : `Sealed Merkle Batch ${res.sealedBatch.id} (${res.sealedBatch.leafCount} records)`
           : lang === 'it'
             ? 'Nessun nuovo record da sigillare'
-            : 'No unsealed audit records pending'
+            : 'No unsealed audit records pending',
       );
       await handleVerifyChain();
     } catch (err) {
@@ -137,6 +141,17 @@ export function AuditLogPage() {
     },
   ];
 
+  const verificationSummary = verification
+    ? [
+        `Records verified: ${verification.totalRecords.toLocaleString()} · Head: ${verification.headHash.slice(0, 24)}…`,
+        verification.merkle
+          ? `Merkle Batches: ${verification.merkle.totalMerkleBatches} (${verification.merkle.sealedRecords} sealed / ${verification.merkle.unsealedCount} pending) · Root: ${verification.merkle.latestRoot.slice(0, 24)}…`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' | ')
+    : '';
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -166,50 +181,29 @@ export function AuditLogPage() {
       />
 
       {verification && (
-        <div
-          className={`rounded-lg border px-4 py-3 flex items-start gap-2.5 text-xs ${
+        <StateBanner
+          tone={verification.valid ? 'success' : 'danger'}
+          title={
             verification.valid
-              ? 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
-              : 'border-rose-500/40 bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300'
-          }`}
-        >
-          {verification.valid ? (
-            <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
-          ) : (
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          )}
-          <div className="space-y-0.5 font-mono">
-            <div className="font-sans font-semibold">
-              {verification.valid ? t.audit.chainValid : `${t.audit.chainBroken} (#${verification.brokenAtId ?? verification.merkle?.brokenAuditId ?? '?'})`}
-            </div>
-            <div className="text-[11px] tabular-nums">
-              Records verified: {verification.totalRecords.toLocaleString()} · Head: {verification.headHash.slice(0, 24)}…
-            </div>
-            {verification.merkle && (
-              <div className="text-[11px] tabular-nums">
-                Merkle Batches: {verification.merkle.totalMerkleBatches} ({verification.merkle.sealedRecords} sealed /{' '}
-                {verification.merkle.unsealedCount} pending) · Root:{' '}
-                {verification.merkle.latestRoot.slice(0, 24)}…
-              </div>
-            )}
-          </div>
-        </div>
+              ? t.audit.chainValid
+              : `${t.audit.chainBroken} (#${verification.brokenAtId ?? verification.merkle?.brokenAuditId ?? '?'})`
+          }
+          message={verificationSummary}
+          className="font-mono tabular-nums"
+        />
       )}
 
       <SectionCard noPadding>
         <FilterBar
-          searchValue={search}
-          onSearchChange={(v) => {
-            setSearch(v);
-            setPage(1);
-          }}
+          searchValue={searchInput}
+          onSearchChange={(v) => setSearchInput(v)}
           searchPlaceholder={t.audit.actorFilter}
         >
           <select
             value={resourceFilter}
             onChange={(e) => {
               setResourceFilter(e.target.value);
-              setPage(1);
+              query.setPage(1);
             }}
             className="px-2.5 py-1.5 text-xs rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
           >
@@ -227,22 +221,19 @@ export function AuditLogPage() {
         </FilterBar>
         <DataTable
           columns={columns}
-          rows={logs}
+          rows={query.items}
           rowKey={(a) => String(a.id)}
-          loading={loading}
+          loading={query.loading}
           emptyMessage={t.common.noData}
           onRowClick={(a) => setInspectRow(a)}
         />
         <TablePagination
-          page={page}
-          pageSize={pageSize}
-          total={total}
-          onPageChange={setPage}
+          page={query.page}
+          pageSize={query.pageSize}
+          total={query.pagination.total}
+          onPageChange={query.setPage}
           pageSizeOptions={[20, 50, 100]}
-          onPageSizeChange={(nextSize) => {
-            setPageSize(nextSize);
-            setPage(1);
-          }}
+          onPageSizeChange={query.setPageSize}
         />
       </SectionCard>
 

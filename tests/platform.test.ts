@@ -12,38 +12,36 @@ import { signWebhookPayload, verifyWebhookSignature } from '../server/webhooks.j
 function createTestPlatform() {
   const masterKey = crypto.randomBytes(32).toString('hex');
   return createPlatform({
-    dbPath: ':memory:',
+    memory: true,
     masterKey,
     startScheduler: false,
   });
 }
 
-test('AES-256-GCM encryption & atomic KMS zero-downtime rotation', () => {
+test('AES-256-GCM encryption & atomic KMS zero-downtime rotation', async () => {
   const key = crypto.randomBytes(32);
   const cipher = encryptAes256Gcm('top-secret-db-pass', key, 1);
   assert.ok(cipher.startsWith('v1:'));
   assert.equal(decryptAes256Gcm(cipher, () => key), 'top-secret-db-pass');
 
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   try {
-    const before = platform.store.db
-      .prepare('SELECT id, ciphertext, kms_key_version FROM secrets_vault WHERE key_name = ?')
-      .get('MONITOR_API_SECRET') as { id: string; ciphertext: string; kms_key_version: number };
-    assert.equal(before.kms_key_version, 1);
-    const plainBefore = platform.kms.decrypt(before.ciphertext);
+    const before = await platform.store.repos.security.getSecretByKeyName('MONITOR_API_SECRET');
+    assert.ok(before);
+    assert.equal(before.kmsKeyVersion, 1);
+    const plainBefore = await platform.kms.decrypt(before.ciphertext);
 
-    const rotated = platform.kms.rotateKeys({ id: 'usr_admin', email: 'admin@cronforge.io' });
+    const rotated = await platform.kms.rotateKeys({ id: 'usr_admin', email: 'admin@cronforge.io' });
     assert.equal(rotated.newVersion, 2);
     assert.ok(rotated.reencryptedSecrets >= 3);
 
-    const after = platform.store.db
-      .prepare('SELECT ciphertext, kms_key_version FROM secrets_vault WHERE id = ?')
-      .get(before.id) as { ciphertext: string; kms_key_version: number };
-    assert.equal(after.kms_key_version, 2);
+    const after = await platform.store.repos.security.getSecretById(before.id);
+    assert.ok(after);
+    assert.equal(after.kmsKeyVersion, 2);
     assert.notEqual(after.ciphertext, before.ciphertext);
-    assert.equal(platform.kms.decrypt(after.ciphertext), plainBefore);
+    assert.equal(await platform.kms.decrypt(after.ciphertext), plainBefore);
   } finally {
-    platform.close();
+    await platform.close();
   }
 });
 
@@ -64,7 +62,7 @@ test('5-field Cron parser validates syntax and computes deterministic next runs'
 });
 
 test('Real Bash script execution, secret redaction, timeout kill, and FORBID_OVERLAP lock', async () => {
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   try {
     // 1. Secret redaction helper
     assert.equal(
@@ -78,9 +76,7 @@ test('Real Bash script execution, secret redaction, timeout kill, and FORBID_OVE
     assert.equal(done.status, 'SUCCESS');
     assert.equal(done.exitCode, 0);
 
-    const logs = platform.store.db
-      .prepare('SELECT line FROM job_run_logs WHERE run_id = ?')
-      .all(run.id) as Array<{ line: string }>;
+    const logs = await platform.store.repos.jobs.listRunLogs(run.id, 0, 500);
     const fullLog = logs.map((l) => l.line).join('\n');
     assert.ok(fullLog.includes('[Monitor] Controllo completato con successo.'));
     assert.ok(fullLog.includes('***REDACTED***'));
@@ -88,15 +84,14 @@ test('Real Bash script execution, secret redaction, timeout kill, and FORBID_OVE
 
     // 3. Real timeout process-group kill & anti-overlap lock
     const now = new Date().toISOString();
-    platform.store.db
-      .prepare(
-        `INSERT INTO jobs (
-          id, name, slug, description, tags_json, runtime, status, cron_expression, timezone,
-          timeout_seconds, max_retries, retry_backoff_sec, concurrency_policy, expected_exit_code,
-          secret_keys_json, current_version, script_body, created_at, updated_at
-        ) VALUES ('job_sleep_test', 'Sleep Timeout Test', 'sleep-timeout-test', '', '[]', 'bash', 'ACTIVE', '0 0 * * *', 'UTC', 1, 0, 1, 'FORBID_OVERLAP', 0, '[]', 1, '#!/usr/bin/env bash\nsleep 10', ?, ?)`
-      )
-      .run(now, now);
+    await platform.store.handle.executeRaw(
+      `INSERT INTO jobs (
+        id, name, slug, description, tags_json, runtime, status, cron_expression, timezone,
+        timeout_seconds, max_retries, retry_backoff_sec, concurrency_policy, expected_exit_code,
+        secret_keys_json, current_version, script_body, created_at, updated_at
+      ) VALUES ('job_sleep_test', 'Sleep Timeout Test', 'sleep-timeout-test', '', '[]', 'bash', 'ACTIVE', '0 0 * * *', 'UTC', 1, 0, 1, 'FORBID_OVERLAP', 0, '[]', 1, $1, $2::timestamptz, $3::timestamptz)`,
+      ['#!/usr/bin/env bash\nsleep 10', now, now]
+    );
 
     const slowRun = await platform.executor.triggerJob('job_sleep_test', { trigger: 'MANUAL' });
     // Immediately attempting overlapping run must fail with CONCURRENCY_CONFLICT
@@ -108,7 +103,7 @@ test('Real Bash script execution, secret redaction, timeout kill, and FORBID_OVE
     const timedOut = await platform.executor.waitForRunCompletion(slowRun.id, 10_000);
     assert.equal(timedOut.status, 'TIMEOUT');
   } finally {
-    platform.close();
+    await platform.close();
   }
 });
 
@@ -126,7 +121,7 @@ test('Webhook HMAC-SHA256 signing & SSRF outbound URL guard', async () => {
 });
 
 test('API v1 envelope, RBAC enforcement, CSRF protection, and SHA-256 Audit Chain verification', async () => {
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   const server = platform.app.listen(0);
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -179,8 +174,8 @@ test('API v1 envelope, RBAC enforcement, CSRF protection, and SHA-256 Audit Chai
     assert.equal(verifyOkJson.data.valid, true);
     assert.ok(verifyOkJson.data.totalRecords >= 2);
 
-    // Tamper with an audit record directly in SQLite and verify chain detects tampering
-    platform.store.db.prepare('UPDATE audit_logs SET action = ? WHERE id = 1').run('TAMPERED_ACTION');
+    // Tamper with an audit record via owner handle (cf_app blocks UPDATE on audit_logs) and verify chain detects tampering
+    await platform.store.handle.executeRaw('UPDATE audit_logs SET action = $1 WHERE id = 1', ['TAMPERED_ACTION']);
     const verifyBroken = await fetch(`${baseUrl}/api/v1/audit/verify`, {
       headers: { Authorization: `Bearer ${admJson.data.sessionToken}` },
     });
@@ -189,7 +184,7 @@ test('API v1 envelope, RBAC enforcement, CSRF protection, and SHA-256 Audit Chai
     assert.equal(verifyBrokenJson.data.brokenAtId, 1);
   } finally {
     server.close();
-    platform.close();
+    await platform.close();
   }
 });
 
@@ -207,7 +202,7 @@ test('Phase 1: Host path allowlist blocks traversal/system roots and Docker isol
   assert.equal(okMount.hostPath, '/mnt/nas/exports');
   assert.equal(okMount.containerPath, '/data/exports');
 
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   const server = platform.app.listen(0);
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -255,9 +250,7 @@ test('Phase 1: Host path allowlist blocks traversal/system roots and Docker isol
       assert.equal(done.executionMode, 'docker-ephemeral');
     }
 
-    const logs = platform.store.db
-      .prepare('SELECT line FROM job_run_logs WHERE run_id = ?')
-      .all(run.id) as Array<{ line: string }>;
+    const logs = await platform.store.repos.jobs.listRunLogs(run.id, 0, 500);
     const fullLog = logs.map((l) => l.line).join('\n');
     assert.ok(fullLog.includes('sandbox-ok-payload'));
     if (!hasDocker) {
@@ -265,13 +258,13 @@ test('Phase 1: Host path allowlist blocks traversal/system roots and Docker isol
     }
   } finally {
     server.close();
-    platform.close();
+    await platform.close();
   }
 });
 
 test('Phase 3 & 4: Remote On-Prem Agent E2E enrollment, dual-transport auto dispatch, secret redaction, and PowerShell job validation', async () => {
   const { claimAndExecuteOnce } = await import('../agent/worker.js');
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   const server = platform.app.listen(0);
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -344,14 +337,12 @@ test('Phase 3 & 4: Remote On-Prem Agent E2E enrollment, dual-transport auto disp
     const claimed = await claimAndExecuteOnce(baseUrl, agentToken);
     assert.equal(claimed, true);
 
-    const finished = platform.executor.getRunById(run.id);
+    const finished = await platform.executor.getRunById(run.id);
     assert.ok(finished);
     assert.equal(finished.status, 'SUCCESS');
     assert.equal(finished.exitCode, 0);
 
-    const logs = platform.store.db
-      .prepare('SELECT line FROM job_run_logs WHERE run_id = ?')
-      .all(run.id) as Array<{ line: string }>;
+    const logs = await platform.store.repos.jobs.listRunLogs(run.id, 0, 500);
     const fullLog = logs.map((l) => l.line).join('\n');
     assert.ok(fullLog.includes('remote-agent-hello'));
     assert.ok(fullLog.includes('***REDACTED***'));
@@ -375,7 +366,7 @@ test('Phase 3 & 4: Remote On-Prem Agent E2E enrollment, dual-transport auto disp
     assert.equal(pwshJson.data.targetAgentTag, 'win-erp');
   } finally {
     server.close();
-    platform.close();
+    await platform.close();
   }
 });
 
@@ -404,7 +395,7 @@ test('Phase 5: Zero-Python native connectors (Zip/Rename/SFTP/Email), path confi
   fs.writeFileSync(path.join(srcDir, 'fattura_001.txt'), 'Importo: 1200 EUR\n');
   fs.writeFileSync(path.join(srcDir, 'fattura_002.txt'), 'Importo: 850 EUR\n');
 
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   const server = platform.app.listen(0);
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -604,7 +595,7 @@ test('Phase 5: Zero-Python native connectors (Zip/Rename/SFTP/Email), path confi
     assert.equal(distJson.data.defaultControlPlanePort, 3443);
   } finally {
     server.close();
-    platform.close();
+    await platform.close();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
@@ -636,7 +627,7 @@ test('Phase 6 Security Hardening: cross-agent ownership, malformed cookies, syml
     fs.rmSync(outsideDir, { recursive: true, force: true });
   }
 
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   const server = platform.app.listen(0);
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -715,32 +706,27 @@ test('Phase 6 Security Hardening: cross-agent ownership, malformed cookies, syml
       else process.env.CRONFORGE_AGENT_TOKEN = prevEnvToken;
     }
 
-    const logs = platform.store.db
-      .prepare('SELECT line FROM job_run_logs WHERE run_id = ?')
-      .all(run.id) as Array<{ line: string }>;
+    const logs = await platform.store.repos.jobs.listRunLogs(run.id, 0, 500);
     const fullLog = logs.map((l) => l.line).join('\n');
     assert.ok(fullLog.includes('TOKEN_LEAK=CLEAN'));
     assert.ok(!fullLog.includes('cf_agent_should_never_leak_12345'));
   } finally {
     server.close();
-    platform.close();
+    await platform.close();
   }
 });
 
-
-
-
 test('Seeded sandbox policy uses the single source of default container images', async () => {
   const { DEFAULT_SANDBOX_IMAGES } = await import('../server/types.js');
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   try {
-    const policy = platform.store.getSetting<{ defaultImages: Record<string, string> }>('sandbox_policy', {
+    const policy = await platform.store.getSetting<{ defaultImages: Record<string, string> }>('sandbox_policy', {
       defaultImages: {},
     });
     assert.deepEqual(policy.defaultImages, { ...DEFAULT_SANDBOX_IMAGES });
     assert.equal(DEFAULT_SANDBOX_IMAGES.node, 'node:26-slim');
   } finally {
-    platform.close();
+    await platform.close();
   }
 });
 
@@ -754,12 +740,12 @@ test('One product version: package.json drives the server, the rust-runner crate
   assert.equal(cargoVersion, pkg.version, 'rust-runner/Cargo.toml must carry the product version (release.yml checks it)');
   assert.equal(CRONFORGE_RELEASE_TAG, `v${pkg.version}`);
 
-  const platform = createTestPlatform();
+  const platform = await createTestPlatform();
   try {
-    const distribution = platform.store.getSetting<{ releaseTag: string }>('distribution', { releaseTag: '' });
+    const distribution = await platform.store.getSetting<{ releaseTag: string }>('distribution', { releaseTag: '' });
     assert.equal(distribution.releaseTag, CRONFORGE_RELEASE_TAG);
     assert.deepEqual(distribution, defaultDistributionConfig());
   } finally {
-    platform.close();
+    await platform.close();
   }
 });

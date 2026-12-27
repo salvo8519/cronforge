@@ -25,7 +25,7 @@
   <a href="https://nodejs.org/"><img src="./docs-site/assets/badges/nodejs.svg" alt="Node.js 26 LTS" /></a>
   <a href="https://react.dev/"><img src="./docs-site/assets/badges/react.svg" alt="React 19" /></a>
   <a href="https://www.rust-lang.org/"><img src="./docs-site/assets/badges/rust-runner.svg" alt="Rust PGID Runner" /></a>
-  <a href="https://www.postgresql.org/"><img src="./docs-site/assets/badges/storage.svg" alt="SQLite e PostgreSQL HA" /></a>
+  <a href="https://www.postgresql.org/"><img src="./docs-site/assets/badges/storage.svg" alt="PostgreSQL 18 e PGlite" /></a>
   <a href="#consegna-asincrona-dei-risultati-claim-check-ed-event-bus-pluggable"><img src="./docs-site/assets/badges/event-bus.svg" alt="NATS e Kafka Ready" /></a>
 </p>
 
@@ -141,12 +141,12 @@ Ogni azienda dipende da decine di processi operativi ricorrenti: esportazioni co
 
 Oltre alla chiarezza della sua interfaccia in stile ERP, CronForge è progettato come **sistema distribuito production-grade** e non come semplice wrapper di cron:
 
-1. **Elasticità da Zero-Config ad Alta Disponibilità**: si avvia in pochi secondi su una singola macchina con **SQLite WAL** integrato, ma la stessa codebase TypeScript si separa in ruoli stateless (`CRONFORGE_ROLE=all|api|scheduler|worker`) per scalare orizzontalmente su **PostgreSQL 16 HA** (con leader election via lease), **NATS JetStream** e **Deuxfleurs Garage S3** — senza riscrivere una riga applicativa.
+1. **Elasticità a Dialetto Unico PostgreSQL 18 (da Zero-Config ad Alta Disponibilità)**: si avvia in pochi secondi su un singolo host tramite **PGlite** integrato (`0.5.17`, PostgreSQL `18.7`), ma esattamente lo stesso schema Drizzle, le stesse migrazioni SQL e gli stessi repository asincroni si separano in ruoli stateless (`CRONFORGE_ROLE=all|api|scheduler|worker`) per scalare orizzontalmente su **PostgreSQL 18 HA** (con migrazioni con advisory lock, ruolo applicativo `cf_app` a privilegi minimi e leader election via lease), **NATS JetStream**, **Deuxfleurs Garage S3** e reverse proxy **Caddy** — senza riscrivere una riga applicativa.
 2. **Ingegneria della Sicurezza Defense-in-Depth**:
    - **Envelope Encryption e Rotazione Chiavi**: segreti, chiavi webhook e backup sono cifrati con `AES-256-GCM` tramite chiavi versionate `HKDF-SHA256` con rotazione atomica a zero-downtime e sotto-chiavi separate per dominio.
    - **Hardening di Rete e Filesystem**: protezioni SSRF dual-stack IPv4/IPv6 bloccano reti private, NAT64, IPv4-mapped IPv6 ed endpoint di metadata cloud; i mount host consentiti sono canonicalizzati con `realpath` per impedire symlink escape; chiamate HTTP/S3 rifiutano redirect non sicuri.
    - **Sicurezza Supply-Chain e Fleet Trust**: i Remote Agent si autenticano tramite token di enrollment monouso, supportano Mutual TLS (`mTLS`) con certificate pinning e verificano firme asimmetriche **Ed25519** prima di installare aggiornamenti.
-   - **Auditabilità Crittografica**: ogni azione amministrativa e operativa è concatenata in una hash chain `SHA-256` ancorata periodicamente in **batch Merkle** per rilevare istantaneamente qualsiasi alterazione.
+   - **Auditabilità Crittografica e Protetta dal Database**: ogni azione amministrativa e operativa è concatenata in una hash chain `SHA-256` ancorata periodicamente in **batch Merkle**, mentre PostgreSQL impone privilegi append-only (solo `SELECT` e `INSERT`) sulle tabelle di audit per il ruolo runtime `cf_app`.
 3. **Isolamento Deterministico dei Processi**: i carichi di lavoro possono essere eseguiti in container effimeri induriti (`Docker`/`Podman` con `--read-only --cap-drop=ALL`), connettori nativi zero-shell oppure tramite un **Rust Runner** nativo opzionale (`Unix PGID` / `Windows Job Objects`) che termina in modo pulito l'intero albero di sotto-processi su timeout o cancellazione.
 4. **Integrazione Enterprise System-to-System (Zero Lock-In)**: ERP esterni e microservizi possono attivare job in modo idempotente (`Idempotency-Key`), leggere risultati strutturati versionati (`cronforge.result.v1`) con conferma esplicita (`ACK`), scaricare file pesanti tramite **URL pre-firmati S3 Claim-Check** e instradare eventi di ciclo di vita tramite un **Transactional Outbox** compatibile nativamente con **NATS JetStream** e pronto per **Kafka / Redpanda** senza dipendenze JVM.
 
@@ -156,13 +156,13 @@ Oltre alla chiarezza della sua interfaccia in stile ERP, CronForge è progettato
 
 | Dimensione | Dettagli Implementativi |
 |---|---|
-| **Control Plane Frontend** | React 19, TypeScript (strict), Tailwind CSS 4, sidebar ERP collassabile a 3 pilastri (**Operazioni**, **Governance**, **Sicurezza**), UI bilingue (`EN`/`IT`), drawer log live SSE, canvas visuale DAG, Command Palette `⌘K`. |
-| **Backend e API** | Node.js 26 LTS, Express 5, router modulari per dominio (`server/routes/*`), validazione runtime Zod, envelope JSON versionato v1, specifica bilingue **OpenAPI 3.1** + explorer interattivo **Scalar** (`/api/docs`). |
-| **Persistenza e Migrazioni** | Layer SQL dual-dialect (**SQLite WAL** di default + adapter **PostgreSQL 16 HA**) con migrazioni versionate con checksum SHA-256 e leader election HA. |
+| **Control Plane Frontend** | React 19, TypeScript (strict), Tailwind CSS 4, sidebar ERP collassabile a 3 pilastri (**Operazioni**, **Governance**, **Sicurezza**), UI bilingue (`EN`/`IT`), drawer log live SSE, canvas visuale DAG, Command Palette (`Cmd/Ctrl+K`). |
+| **Backend e API** | Node.js 26 LTS, Express 5, router modulari per dominio (`server/routes/*`), validazione runtime Zod, gestore errori JSON globale, envelope JSON versionato v1, specifica bilingue **OpenAPI 3.1** + explorer interattivo **Scalar** (`/api/docs`). |
+| **Persistenza e Migrazioni** | Dialetto unico **PostgreSQL 18** tramite Drizzle ORM (`server/db/schema/*`, `server/db/repositories/*`) su **PGlite 0.5.17** (PG `18.7`) in locale e **PostgreSQL 18** in HA, con migrazioni SHA-256 protette da advisory lock (`npm run db:migrate`) e ruolo applicativo `cf_app`. |
 | **Esecuzione e Connettori** | Executor multi-runtime (`Bash`, `Python`, `Node.js`, `PowerShell`, `HTTP`, container effimeri `Docker/Podman`, connettori nativi `SFTP`, `SMTP`, `ZIP/TAR.GZ`), **Rust PGID / Job Object Runner** opzionale, Remote Agent outbound (`NATS JetStream` / `HTTPS-SSE`). |
 | **Integrazione Asincrona e Storage** | Macchina a stati Pull + ACK `cronforge.result.v1`, offload log e artefatti Claim-Check su **Deuxfleurs Garage S3** (`SigV4`), Transactional Outbox, Regole di Transizione di Stato, EventSink pluggable NATS / Kafka REST. |
-| **Sicurezza e Governance** | KMS `AES-256-GCM` + `HKDF-SHA256`, `scrypt` + sessioni `HttpOnly` + CSRF a doppio livello, SSO OIDC PKCE/JWKS, MFA TOTP, API key Bearer con scope, Matrice RBAC personalizzabile, Audit Log `SHA-256` + Merkle, backup cifrati. |
-| **Osservabilità e Qualità** | Metriche Prometheus `/metrics` (protette da Bearer token), tracing OpenTelemetry W3C `traceparent` OTLP, **51/51 test automatizzati** (unit, integrazione, policy festività, sandbox connettori SFTP/SMTP, chaos, load e regressioni security PoC), throughput verificato **3.000+ job/min**. |
+| **Sicurezza e Governance** | KMS `AES-256-GCM` + `HKDF-SHA256`, `scrypt` + sessioni `HttpOnly` + CSRF a doppio livello, SSO OIDC PKCE/JWKS, MFA TOTP, API key Bearer con scope, Matrice RBAC personalizzabile, Audit Log append-only `SHA-256` + Merkle, backup cifrati. |
+| **Osservabilità e Qualità** | Logging strutturato Pino, metriche Prometheus `/metrics` (protette da Bearer token), tracing OpenTelemetry W3C `traceparent` OTLP, suite di test automatizzati completa (unit, integrazione, split-brain multi-replica, policy festività, sandbox connettori SFTP/SMTP, chaos, load, smoke Playwright E2E e regressioni security PoC). |
 
 ---
 
@@ -184,7 +184,7 @@ flowchart TB
   end
 
   subgraph Data["Persistenza, Segreti & Offload Oggetti"]
-    DB[("Storage Dual-Dialect<br/>SQLite WAL (Default) / PostgreSQL 16 HA")]
+    DB[("Dialetto Unico PostgreSQL 18<br/>PGlite 0.5.17 (Locale) / PostgreSQL 18 HA (cf_app)")]
     KMS["Vault & Envelope KMS<br/>AES-256-GCM + Rotazione Chiavi HKDF-SHA256"]
     S3[("Deuxfleurs Garage S3<br/>Offload Log & Artefatti Claim-Check SigV4")]
   end
@@ -220,7 +220,7 @@ flowchart TB
 
 ### Pilastri Architetturali Backend
 1. **Control Plane Modulare (`server/platform.ts`, `server/routes/*.ts`)**: router Express isolati per dominio con validazione rigorosa Zod, gestione centralizzata degli errori e generazione programmatica bilingue OpenAPI 3.1 (`server/openapi.ts`).
-2. **Persistenza Dual-Dialect (`server/db.ts`, `server/migrations.ts`, `server/pgAdapter.ts`)**: motore SQL unificato su **SQLite WAL** zero-config e **PostgreSQL 16 HA** in produzione con migrazioni a checksum SHA-256 e leader election basata su lease.
+2. **Persistenza a Dialetto Unico PostgreSQL 18 (`server/db/*`)**: schema Drizzle ORM unificato e repository asincroni su **PGlite 0.5.17** (PG `18.7`) zero-config e **PostgreSQL 18** in HA, con migrazioni SHA-256 protette da advisory lock, ruolo runtime `cf_app` a privilegi minimi e leader election distribuita via lease. Consulta gli Architecture Decision Record in `docs/adr/`.
 3. **Isolamento Deterministico dei Processi (`rust-runner/`)**: executor nativo opzionale in **Rust** che avvolge i processi in **Unix Process Groups (`setsid`/`PGID`)** o **Windows Job Objects**, garantendo la terminazione pulita dell'intero albero di sotto-processi su timeout o annullamento.
 4. **Pipeline Log e Code ad Alto Throughput (`server/logBatcher.ts`, `server/jetstream.ts`, `server/garageStorage.ts`)**: l'ingestione a batch (`RunLogBatcher`) elimina la contesa sui lock di scrittura DB; **NATS JetStream** gestisce code durevoli e fan-out SSE cross-pod; **Deuxfleurs Garage S3** (`SigV4`) scarica log storici, payload XCom e artefatti Claim-Check.
 
@@ -259,8 +259,8 @@ flowchart LR
 
 ### Benchmark Verificati e Suite di Test Automatizzati
 
-La suite di test (`npm test`) esegue **51 test automatizzati** tra unit, integrazione, policy di schedulazione, sandbox connettori nativi, async-outbox, chaos, load e regressioni di sicurezza:
-- **Throughput Sostenuto di Dispatch**: supera **3.000+ job/min** con latenza P50 inferiore a 100 ms e zero righe di log perse in `RunLogBatcher`.
+La suite di test (`npm test`) esegue test automatizzati unit, integrazione, split-brain multi-replica, verifica ruoli PostgreSQL, policy di schedulazione, sandbox connettori nativi, async-outbox, chaos, load e regressioni di sicurezza, affiancati dai test smoke browser Playwright (`npm run test:e2e`):
+- **Verifica Multi-Replica e Ruoli DB**: dimostra che due repliche API e un processo Scheduler condividono lo stato su PostgreSQL 18 senza split-brain (`tests/problem3-split-brain.test.ts`), e che il ruolo `cf_app` non può modificare né cancellare `audit_logs` (`tests/db-foundations.test.ts`).
 - **Governance Schedule e Connettori Nativi**: verifica calendari festivi dinamici (inclusa Pasquetta), finestre di blackout, policy misfire `SKIP`/`RUN_ONCE`/`CATCH_UP` ed esecuzioni reali end-to-end sui connettori `SFTP`, `SMTP` e `ZIP/TAR.GZ`.
 - **Chaos e Ripristino HA**: valida failover della leader election, watchdog dei lease per Remote Agent caduti e contesa sui lock concorrenti `FORBID_OVERLAP`.
 - **Regressioni Security PoC** (`tests/security-audit-regression.test.ts`): dimostra il blocco SSRF su IPv4-mapped IPv6, il rifiuto dei symlink escape sui mount, il blocco dei redirect `302` su Garage S3, il controllo `secrets:read` e la redazione nei test connettori, l'isolamento HKDF delle firme callback, i confronti CSRF constant-time e il rate limiting sull'enrollment degli agent.
@@ -274,8 +274,8 @@ CronForge include un **portale di Documentazione bilingue (`docs-site/`, inglese
 - **Riferimento API Live Bilingue (Istanza in esecuzione)**: `http://localhost:3000/api/docs?lang=it` (selettore `EN` / `IT` nell'intestazione, test live con `POST /api/v1/auth/demo-login`, ispezione di `GET /api/v1/runs`, `GET /api/v1/runs/{runId}/logs` e `GET /metrics`).
 - **Documentazione Live Bilingue (Istanza in esecuzione)**: `http://localhost:3000/docs/it/` (IT) e `http://localhost:3000/docs/` (EN).
 - **Deploy Automatico su GitHub Pages**: ogni push su `main` attiva `.github/workflows/docs-pages.yml`, eseguendo `npm run docs:sync` + `npm run docs:build` (EN + IT + Scalar).
-  - **Generato Automaticamente dal Codice (`npm run docs:sync`)**: specifiche OpenAPI 3.1 bilingui (`EN`/`IT`) + Scalar HTML statico, inventario completo rotte Express, riferimento variabili `.env.example`, Matrice Ruoli e Permessi RBAC, migrazioni SQLite/PostgreSQL e modelli Zod, metriche Prometheus.
-  - **Guide Curate Manualmente (EN + IT)**: Panoramica Esecutiva e Proposta di Valore, Architettura di Sistema e Backend, Risultati Asincroni ed Event Bus, Sicurezza Enterprise, Deploy e Operatività.
+  - **Generato Automaticamente dal Codice (`npm run docs:sync`)**: specifiche OpenAPI 3.1 bilingui (`EN`/`IT`) + Scalar HTML statico, inventario completo rotte Express, riferimento variabili `.env.example`, Matrice Ruoli e Permessi RBAC, migrazioni Drizzle PostgreSQL 18 e modelli Zod, metriche Prometheus.
+  - **Guide Curate Manualmente e ADR (EN + IT)**: Panoramica Esecutiva, Architettura di Sistema e Backend, Risultati Asincroni ed Event Bus, Sicurezza Enterprise, Deploy e Operatività e Architecture Decision Record (`docs/adr/`).
 
 ```bash
 npm run docs:sync   # Estrae OpenAPI 3.1 bilingue, rotte, env var, RBAC, schema DB e metriche
@@ -333,13 +333,15 @@ npm run build
 npm start
 ```
 
-### Cluster HA ad Alta Scalabilità (`PostgreSQL 16` + `NATS JetStream` + `Garage S3`)
+### Cluster HA ad Alta Scalabilità (`PostgreSQL 18` + `Caddy` + `NATS JetStream` + `Garage S3`)
 ```bash
 export CRONFORGE_MASTER_KEY="$(openssl rand -hex 32)"
 export POSTGRES_PASSWORD="$(openssl rand -base64 24)"
+export POSTGRES_APP_PASSWORD="$(openssl rand -base64 24)"
 # Sostituisci i token segnaposto in garage.toml prima dell'avvio
 docker compose -f docker-compose.highscale.yml up -d --build
 ```
+Lo stack HA esegue automaticamente il job one-shot `cronforge-migrate` con il ruolo proprietario dello schema prima di avviare le due repliche stateless `cronforge-api` (dietro il reverse proxy `caddy:2-alpine` sulla porta `3000`) e `cronforge-scheduler` con il ruolo applicativo a privilegi minimi `cf_app`.
 
 ---
 
@@ -349,36 +351,45 @@ docker compose -f docker-compose.highscale.yml up -d --build
 ├── server.ts                    # Entrypoint Express + Vite dev/prod + mount statico /docs
 ├── server/
 │   ├── platform.ts              # Bootstrap control plane, auth/CSRF e middleware
+│   ├── db/                      # Schema Drizzle PG 18, migrazioni SQL, migrator con advisory lock e repository
 │   ├── routes/                  # Router API modulari (job/esecuzioni, sicurezza, agent, DAG, segreti)
 │   ├── openapi.ts               # Specifica OpenAPI 3.1 bilingue + UI Scalar Enterprise
 │   ├── security.ts              # Protezioni SSRF IPv4/IPv6, validazione mount symlink, rate limiter
 │   ├── executor.ts              # Esecuzione multi-runtime, timeout e hardening redirect
 │   ├── nativeConnectors.ts      # Connettori nativi SFTP, Email SMTP e Archivi ZIP/TAR.GZ
-│   ├── db.ts / migrations.ts    # Bridge SQLite WAL + PostgreSQL e migrazioni SHA-256
 │   ├── resultDelivery.ts        # cronforge.result.v1, Claim-Check, Outbox, Regole ed EventSink NATS/Kafka
 │   ├── garageStorage.ts         # Offload SigV4 su Deuxfleurs Garage S3 e URL pre-firmati
 │   └── jetstream.ts             # Dispatch durevole NATS JetStream, eventi di stato e fan-out SSE
+├── shared/types.ts              # Contratti di dominio condivisi tra server e UI
 ├── src/
 │   ├── App.tsx                  # Shell ERP Control Plane (Operazioni / Governance / Sicurezza)
 │   ├── pages/                   # Dashboard, Job, Schedule, Esecuzioni, Fallimenti, Vault, Ruoli, Sicurezza, Audit
+│   ├── hooks/                   # Hook React riusabili per query asincrone e paginate
 │   └── components/              # Componenti modulari governance, sicurezza, schedule, log e UI
+├── docker/                      # Bootstrap ruolo PostgreSQL 18 cf_app e reverse proxy HA Caddy
+├── docs/adr/                    # Architecture Decision Record (ADR-0001 - ADR-0003)
 ├── docs-site/                   # Portale Documentazione bilingue (EN/IT) + explorer Scalar statico
 ├── scripts/
+│   ├── check-architecture.mjs   # Controllo guardrails PostgreSQL-only e confini architetturali
 │   ├── sync-docs.ts             # Motore di sincronizzazione codice → Markdown e OpenAPI
 │   └── build-docs.mjs           # Wrapper build e preview documentazione bilingue
 ├── agent/                       # Demone Remote Agent standalone per flotte on-prem/LAN
 ├── rust-runner/                 # Runner nativo Rust per gruppi di processi (Unix PGID / Win Job Objects)
 ├── installer/                   # Pacchetti di installazione Windows (.exe), macOS (.pkg), Linux (.deb/.tar.gz)
-├── tests/                       # 51 test automatizzati unit, connettori, schedule, chaos, load e security PoC
-└── .github/workflows/           # CI, Release Multi-OS e Deploy Automatico Documentazione su GitHub Pages
+├── tests/                       # Test automatizzati unit, HA multi-replica, connettori, schedule, chaos, load, E2E e sicurezza
+├── Makefile                     # Comandi rapidi (make dev, make prod, make check, make migrate)
+└── .github/workflows/           # CI (con servizio PostgreSQL 18), Release Multi-OS e Deploy Docs Pages
 ```
 
 ## Comandi Principali
 
 ```bash
-npm run lint        # Verifica rigorosa dei tipi TypeScript (tsc --noEmit)
-npm test            # Esegue tutti i 51 test unit, integrazione, connettori, chaos, load e security PoC
-npm run build       # Bundle di produzione frontend (Vite)
+npm run dev         # Avvia il server locale con PGlite integrato (PG 18.7) — oppure: make dev
+npm run db:migrate  # Applica le migrazioni PostgreSQL 18 con advisory lock — oppure: make migrate
+npm run lint        # Verifica rigorosa dei tipi TypeScript + guardrails architetturali (--strict-pg)
+npm test            # Esegue tutti i test unit, integrazione, HA split-brain, connettori, chaos, load e sicurezza
+npm run test:e2e    # Esegue i test smoke browser con Playwright
+npm run build       # Bundle di produzione frontend (Vite) — oppure: make prod
 npm run docs:sync   # Sincronizza OpenAPI 3.1 bilingue e documentazione auto-generata dal sorgente
 npm run docs:build  # Compila il portale statico bilingue (EN + IT + Scalar)
 ```

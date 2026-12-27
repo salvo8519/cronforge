@@ -1,15 +1,16 @@
 import {
   connect,
-  RetentionPolicy,
-  StorageType,
-  StringCodec,
   type JetStreamClient,
   type JetStreamManager,
   type NatsConnection,
+  RetentionPolicy,
+  StorageType,
+  StringCodec,
   type Subscription,
 } from 'nats';
 import type { ControlPlaneDb } from './db.js';
 import { eventBus, type RunStatusEvent } from './eventBus.js';
+import { logger } from './logger.js';
 import type { JetStreamStatusReport, JetStreamStreamInfo, ProcessRole, WorkerQueueConfig } from './types.js';
 
 const sc = StringCodec();
@@ -42,7 +43,7 @@ export function resolveProcessRole(override?: string): ProcessRole {
  * Distributed NATS JetStream mesh coordinator for CronForge high-scale deployments.
  * Provisions durable streams (DISPATCH work-queue, EVENTS fan-out, LOGS ingestion),
  * bridges RunStatus events across horizontally scaled API/Scheduler/Worker pods,
- * and degrades gracefully to local in-process eventBus + SQL queue when NATS is offline.
+ * and degrades gracefully to local in-process eventBus + PostgreSQL queue when NATS is offline.
  */
 export class JetStreamMeshService {
   private nc: NatsConnection | null = null;
@@ -64,14 +65,14 @@ export class JetStreamMeshService {
     this.nodeId = nodeId ?? `cf-${role}-${process.pid}`;
   }
 
-  public getNatsUrl(): string {
-    const cfg = this.store.getSetting<Partial<WorkerQueueConfig>>('worker_queue', {});
+  public async getNatsUrl(): Promise<string> {
+    const cfg = await this.store.getSetting<Partial<WorkerQueueConfig>>('worker_queue', {});
     return (process.env.NATS_URL || cfg.natsUrl || 'nats://127.0.0.1:4222').trim();
   }
 
-  public isNatsEnabled(): boolean {
+  public async isNatsEnabled(): Promise<boolean> {
     if (process.env.NATS_URL?.trim()) return true;
-    const cfg = this.store.getSetting<Partial<WorkerQueueConfig>>('worker_queue', {});
+    const cfg = await this.store.getSetting<Partial<WorkerQueueConfig>>('worker_queue', {});
     return Boolean(cfg.natsEnabled);
   }
 
@@ -80,10 +81,10 @@ export class JetStreamMeshService {
   }
 
   public async connectIfEnabled(forceUrl?: string): Promise<boolean> {
-    if (!forceUrl && !this.isNatsEnabled()) return false;
+    if (!forceUrl && !(await this.isNatsEnabled())) return false;
     if (this.nc && !this.nc.isClosed()) return true;
 
-    const url = (forceUrl ?? this.getNatsUrl()).trim();
+    const url = (forceUrl ?? (await this.getNatsUrl())).trim();
     if (!url) return false;
 
     try {
@@ -171,8 +172,8 @@ export class JetStreamMeshService {
           const parsed = JSON.parse(sc.decode(msg.data)) as { originNodeId: string; event: RunStatusEvent };
           if (parsed.originNodeId === this.nodeId) continue;
           eventBus.emitRunStatus(parsed.event);
-        } catch {
-          // ignore malformed event payload
+        } catch (err) {
+          logger.debug({ err }, 'Ignored malformed NATS run_status event payload');
         }
       }
     })();
@@ -186,8 +187,8 @@ export class JetStreamMeshService {
             sc.encode(JSON.stringify({ originNodeId: this.nodeId, event: ev }))
           );
           this.publishedEventCount += 1;
-        } catch {
-          // ignore transient publish error
+        } catch (err) {
+          logger.debug({ err }, 'Transient NATS run_status publish error');
         }
       });
     }
@@ -215,7 +216,8 @@ export class JetStreamMeshService {
       );
       this.publishedLogBatchCount += 1;
       return true;
-    } catch {
+    } catch (err) {
+      logger.debug({ err, runId }, 'Failed to publish JetStream log batch notification');
       return false;
     }
   }
@@ -255,7 +257,7 @@ export class JetStreamMeshService {
     return {
       connected,
       role: this.role,
-      natsUrl: this.getNatsUrl(),
+      natsUrl: await this.getNatsUrl(),
       eventsFanoutActive: Boolean(this.eventsSub),
       publishedDispatchCount: this.publishedDispatchCount,
       publishedEventCount: this.publishedEventCount,
@@ -271,16 +273,16 @@ export class JetStreamMeshService {
     if (this.eventsSub) {
       try {
         this.eventsSub.unsubscribe();
-      } catch {
-        // ignore
+      } catch (err) {
+        logger.debug({ err }, 'Error unsubscribing from NATS events subscription');
       }
       this.eventsSub = null;
     }
     if (this.nc) {
       try {
         await this.nc.close();
-      } catch {
-        // ignore
+      } catch (err) {
+        logger.debug({ err }, 'Error closing NATS connection');
       }
       this.nc = null;
       this.js = null;

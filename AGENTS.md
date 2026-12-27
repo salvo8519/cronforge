@@ -9,8 +9,9 @@ the [README](./README.md) and the [documentation portal](https://salvo8519.githu
 CronForge is a self-hosted control plane for recurring business and IT automations: scheduled
 jobs with holiday calendars, multi-step workflows (DAG), live logs, an encrypted secrets Vault,
 RBAC and a tamper-evident audit log. One Node.js 26 process serves the Express API and the React
-19 UI; storage is SQLite by default or PostgreSQL for HA; jobs run through the Node executor or
-the native `rust-runner`. Licence: Apache 2.0.
+19 UI; storage uses a single PostgreSQL 18 dialect everywhere (embedded PGlite `0.5.17` / PG `18.7`
+by default, or PostgreSQL 18 server for HA); jobs run through the Node executor or the native
+`rust-runner`. Licence: Apache 2.0.
 
 Naming trap: `agent/` and the agent routes in `server/routes/agentProtocolRoutes.ts` are the
 product's Remote Agents (outbound-only workers for private networks), not AI coding agents.
@@ -22,13 +23,17 @@ product's Remote Agents (outbound-only workers for private networks), not AI cod
 | `server.ts` | Entry point: Express app, Vite middleware in development, `/docs` static mount |
 | `server/platform.ts` | Platform bootstrap, auth, CSRF, middleware, `/api/v1/health` |
 | `server/routes/` | API routers, one file per domain (jobs and runs, security, secrets, DAG, agents) |
-| `server/` (other files) | Scheduler, executor, native connectors, DB and migrations, crypto/KMS, audit, event bus |
-| `src/` | React UI: `pages/`, `components/`, `lib/api.ts`, `i18n/translations.ts` |
+| `server/db/` | Drizzle ORM PostgreSQL 18 schema (`schema/`), SQL migrations (`migrations/`), advisory-locked runner (`migrate.ts`), async repositories (`repositories/`) |
+| `server/` (other files) | Scheduler, executor, native connectors, DB handle/facade, crypto/KMS, audit, event bus, Pino logger |
+| `shared/types.ts` | Canonical domain contracts shared between server and React UI |
+| `src/` | React UI: `pages/`, `components/`, `hooks/`, `lib/api.ts`, `i18n/translations.ts` |
 | `agent/worker.ts` | Standalone Remote Agent daemon |
 | `rust-runner/` | Rust Cargo project: isolated process-group runner (Unix PGID, Windows Job Objects) |
 | `tests/` | Node test suites (`*.test.ts`), run with the built-in `node:test` runner via `tsx` |
-| `scripts/` | Docs sync and build, release packaging, release smoke test, brand icons |
+| `scripts/` | Docs sync and build, architecture guardrails (`check-architecture.mjs`), release packaging, release smoke test |
+| `docker/` | PostgreSQL 18 least-privilege role bootstrap (`postgres/init-roles.sh`) and Caddy HA proxy (`caddy/Caddyfile`) |
 | `installer/` | Windows (Inno Setup), macOS (.pkg) and Linux (.deb, systemd units) packagers |
+| `docs/adr/` | Architecture Decision Records (PostgreSQL 18, Drizzle migrations, `cf_app` least-privilege roles) |
 | `docs/assets/showcase.png` | Main product screenshot at a fixed public path; see "Showcase image" |
 | `docs-site/` | Zensical documentation portal, English (`docs/en`) and Italian (`docs/it`) |
 | `docs-site/docs/_shared/` | Stylesheet and images shared by both languages, copied into `docs/en` and `docs/it` by `npm run docs:build` (the copies are gitignored); palette and rules in `project/brand.md` |
@@ -49,14 +54,16 @@ npm run dev               # API + UI with hot reload on http://localhost:3000 (P
 curl http://localhost:3000/api/v1/health   # returns "status":"healthy" when the platform is up
 ```
 
-The development server creates `data/cronforge.db` (SQLite). It is ignored by git and safe to
-delete.
+The development server creates `data/pg18/` (embedded PGlite PostgreSQL 18.7). It is ignored by
+git and safe to delete. Equivalent `Makefile` shortcuts (`make dev`, `make prod`, `make migrate`,
+`make check`, `make test`, `make e2e`) wrap the npm scripts below.
 
 Checks, in the order CI runs them (`ci.yml`, job "Control Plane"):
 
 ```bash
 npm audit --omit=dev --audit-level=high   # production dependencies, no high vulnerabilities
-npm run lint                              # tsc --noEmit, strict, zero errors
+npm run lint                              # tsc --noEmit + check-architecture.mjs --strict-pg
+npm run db:migrate                        # apply advisory-locked PostgreSQL 18 migrations
 npm test                                  # all suites in tests/ (about 20 seconds)
 npm run build                             # Vite production bundle into dist/
 ```
@@ -87,7 +94,7 @@ DEV_MAILPIT_USER=x DEV_MAILPIT_PASS=x DEV_SFTPGO_ADMIN_USER=x DEV_SFTPGO_ADMIN_P
 ```
 
 `docker-compose.dev-tools.yml` starts a local Mailpit (SMTP) and SFTPGo (SFTP) sandbox;
-`docker-compose.highscale.yml` is the HA stack (PostgreSQL, NATS JetStream, Garage S3). Their
+`docker-compose.highscale.yml` is the HA stack (PostgreSQL 18, `cronforge-migrate`, 2 API replicas behind Caddy, Scheduler, NATS JetStream, Garage S3). Their
 headers explain the variables they need.
 
 Release: pushing a `v*` tag runs `release.yml`: the full CI first, then the installers for every
@@ -106,11 +113,12 @@ node scripts/smoke-test-release.mjs --stage release/cronforge-linux-x64
 
 - `npm run lint`, `npm test` and `npm run build` pass before every commit. If `rust-runner/`
   changed, `cargo test` passes too.
-- Never commit `.env`, `*.db`, `*.db-wal`, `*.db-shm`, `public/assets/aistudio/`, `dist/`,
+- Never commit `.env`, `data/`, `*.db`, `*.db-wal`, `*.db-shm`, `public/assets/aistudio/`, `dist/`,
   `release/` or `rust-runner/target/`. CI fails on runtime databases and `.env` files.
+- Keep `@electric-sql/pglite` pinned to `0.5.17` (PostgreSQL `18.7`) unless upgrading PostgreSQL across all environments together.
 - Never hardcode credentials, tokens or keys, not even in tests or examples. New configuration
   goes into `.env.example` with a comment.
-- Validate every untrusted input with Zod and use parameterised SQL only.
+- Validate every untrusted input with Zod, route all DB access through `server/db/repositories/`, and use parameterised SQL only.
 - Every mutating or sensitive endpoint is guarded by `requirePermission`. A new permission or
   route changes the generated docs: run `npm run docs:sync` and commit the result.
 - Never render untrusted strings with `dangerouslySetInnerHTML`.

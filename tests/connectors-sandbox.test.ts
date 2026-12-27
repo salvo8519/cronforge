@@ -277,8 +277,8 @@ describe('Connector Sandbox E2E (SMTP / Mailpit & SFTP / SFTPGo) + Dev-Tools Sec
     smtpHandle = await startTestSmtpServer(smtpUser, smtpPass);
     sftpHandle = await startTestSftpServer(sftpUser, sftpPass, sftpRoot);
 
-    platform = createPlatform({
-      dbPath: path.join(tmpDir, 'sandbox.db'),
+    platform = await createPlatform({
+      memory: true,
       masterKey: crypto.randomBytes(32).toString('hex'),
       startScheduler: false,
     });
@@ -337,7 +337,7 @@ describe('Connector Sandbox E2E (SMTP / Mailpit & SFTP / SFTPGo) + Dev-Tools Sec
     await new Promise<void>((r) => apiServer.close(() => r()));
     await new Promise<void>((r) => smtpHandle.server.close(() => r()));
     await new Promise<void>((r) => sftpHandle.server.close(() => r()));
-    platform.close();
+    await platform.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 

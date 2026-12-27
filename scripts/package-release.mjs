@@ -74,11 +74,12 @@ fs.mkdirSync(path.join(outDir, 'config'), { recursive: true });
 fs.mkdirSync(path.join(outDir, 'data'), { recursive: true });
 fs.mkdirSync(path.join(outDir, 'assets'), { recursive: true });
 
-// 2. Compile TypeScript Control Plane & Agent into standalone ESM JS bundles
-console.log('[CronForge Packager] Compiling standalone Node 26 bundles (Control Plane + Remote Agent)...');
+// 2. Compile TypeScript Control Plane, Migrator & Agent into standalone ESM JS bundles
+console.log('[CronForge Packager] Compiling standalone Node 26 bundles (Control Plane + Migrator + Remote Agent)...');
 const bundleResults = [];
 for (const [entry, outName] of [
   ['server.ts', 'control-plane.mjs'],
+  [path.join('server', 'db', 'migrate.ts'), 'migrate.mjs'],
   [path.join('agent', 'worker.ts'), 'agent-worker.mjs'],
 ]) {
   bundleResults.push(
@@ -96,7 +97,11 @@ for (const [entry, outName] of [
   );
 }
 
-// 3. Copy built UI & example configuration
+// 3. Copy built UI, SQL migrations & example configuration
+const migrationsSrc = path.join(root, 'server', 'db', 'migrations');
+if (fs.existsSync(migrationsSrc)) {
+  fs.cpSync(migrationsSrc, path.join(outDir, 'app', 'migrations'), { recursive: true });
+}
 for (const rel of ['dist', '.env.example']) {
   const src = path.join(root, rel);
   if (fs.existsSync(src)) {
@@ -152,6 +157,7 @@ fs.writeFileSync(
       type: 'module',
       scripts: {
         start: 'node app/control-plane.mjs',
+        migrate: 'node app/migrate.mjs',
         agent: 'node app/agent-worker.mjs',
       },
       dependencies: runtimeDeps,
@@ -244,7 +250,7 @@ if [[ -z "\${CRONFORGE_MASTER_KEY:-}" ]]; then
 fi
 export NODE_ENV=production
 export PORT="\${PORT:-3000}"
-export CRONFORGE_DB_PATH="\${CRONFORGE_DB_PATH:-$SCRIPT_DIR/data/cronforge.db}"
+export CRONFORGE_DATA_DIR="\${CRONFORGE_DATA_DIR:-$SCRIPT_DIR/data/pg18}"
 if [[ -x "./bin/rust-runner" ]]; then
   export EXECUTION_BACKEND=rust
   export RUST_RUNNER_BIN="$SCRIPT_DIR/bin/rust-runner"
@@ -289,7 +295,7 @@ if "%CRONFORGE_MASTER_KEY%"=="" (
 )
 set "NODE_ENV=production"
 if "%PORT%"=="" set "PORT=3000"
-if "%CRONFORGE_DB_PATH%"=="" set "CRONFORGE_DB_PATH=%~dp0data\\cronforge.db"
+if "%CRONFORGE_DATA_DIR%"=="" set "CRONFORGE_DATA_DIR=%~dp0data\\pg18"
 if exist "%~dp0bin\\rust-runner.exe" (
   set "EXECUTION_BACKEND=rust"
   set "RUST_RUNNER_BIN=%~dp0bin\\rust-runner.exe"
@@ -332,7 +338,7 @@ if (Test-Path ".\\config\\cronforge.env") {
 }
 $env:NODE_ENV = "production"
 if (-not $env:PORT) { $env:PORT = "3000" }
-if (-not $env:CRONFORGE_DB_PATH) { $env:CRONFORGE_DB_PATH = Join-Path $PSScriptRoot "data\\cronforge.db" }
+if (-not $env:CRONFORGE_DATA_DIR) { $env:CRONFORGE_DATA_DIR = Join-Path $PSScriptRoot "data\\pg18" }
 if (Test-Path ".\\bin\\rust-runner.exe") {
   $env:EXECUTION_BACKEND = "rust"
   $env:RUST_RUNNER_BIN = Join-Path $PSScriptRoot "bin\\rust-runner.exe"
@@ -382,7 +388,7 @@ const manifest = {
 };
 fs.writeFileSync(path.join(outDir, 'release-manifest.json'), JSON.stringify(manifest, null, 2));
 
-const keyFiles = ['app/control-plane.mjs', 'app/agent-worker.mjs', 'cronforge.ico'];
+const keyFiles = ['app/control-plane.mjs', 'app/migrate.mjs', 'app/agent-worker.mjs', 'cronforge.ico'];
 if (bundledRust) keyFiles.push(`bin/${rustBinName}`);
 const checksums = keyFiles
   .filter((rel) => fs.existsSync(path.join(outDir, rel)))

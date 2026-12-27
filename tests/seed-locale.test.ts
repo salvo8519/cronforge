@@ -14,20 +14,20 @@ import {
 } from '../server/seedCatalog.js';
 import { getScriptTemplates } from '../src/components/jobs/jobTemplates.js';
 
-function seedDatabase(locale: string | undefined): ControlPlaneDb {
+async function seedDatabase(locale: string | undefined): Promise<ControlPlaneDb> {
   const previous = process.env.CRONFORGE_SEED_LOCALE;
   if (locale === undefined) delete process.env.CRONFORGE_SEED_LOCALE;
   else process.env.CRONFORGE_SEED_LOCALE = locale;
   try {
-    return new ControlPlaneDb(':memory:', crypto.randomBytes(32).toString('hex'));
+    return await ControlPlaneDb.create({ memory: true, masterKey: crypto.randomBytes(32).toString('hex') });
   } finally {
     if (previous === undefined) delete process.env.CRONFORGE_SEED_LOCALE;
     else process.env.CRONFORGE_SEED_LOCALE = previous;
   }
 }
 
-function jobNames(db: ControlPlaneDb): Map<string, string> {
-  const rows = db.db.prepare('SELECT id, name FROM jobs').all() as Array<{ id: string; name: string }>;
+async function jobNames(db: ControlPlaneDb): Promise<Map<string, string>> {
+  const rows = await db.repos.jobs.listAllJobs();
   return new Map(rows.map((r) => [r.id, r.name]));
 }
 
@@ -40,15 +40,23 @@ describe('Seed locale (CRONFORGE_SEED_LOCALE)', () => {
     assert.throws(() => resolveSeedLocale('fr'), /Invalid CRONFORGE_SEED_LOCALE "fr"/);
   });
 
-  it('seeds the demo catalog in the configured language', () => {
-    const italian = jobNames(seedDatabase(undefined));
-    const english = jobNames(seedDatabase('en'));
-    assert.equal(italian.get(SEED_JOB_IDS.erpBatchSync), SEED_TEXT.it.jobs.erpBatchSync.name);
-    assert.equal(english.get(SEED_JOB_IDS.erpBatchSync), SEED_TEXT.en.jobs.erpBatchSync.name);
+  it('seeds the demo catalog in the configured language', async () => {
+    const itDb = await seedDatabase(undefined);
+    const enDb = await seedDatabase('en');
+    try {
+      const italian = await jobNames(itDb);
+      const english = await jobNames(enDb);
+      assert.equal(italian.get(SEED_JOB_IDS.erpBatchSync), SEED_TEXT.it.jobs.erpBatchSync.name);
+      assert.equal(english.get(SEED_JOB_IDS.erpBatchSync), SEED_TEXT.en.jobs.erpBatchSync.name);
 
-    const db = seedDatabase('en');
-    const dlq = db.db.prepare("SELECT error_summary FROM job_dlq WHERE id = 'dlq_seed_01'").get() as { error_summary: string };
-    assert.equal(dlq.error_summary, SEED_TEXT.en.seedRuns.apiSyncFailure);
+      const dlqItems = await enDb.repos.jobs.listDlq(false);
+      const dlq = dlqItems.find((item) => item.id === 'dlq_seed_01');
+      assert.ok(dlq);
+      assert.equal(dlq.errorSummary, SEED_TEXT.en.seedRuns.apiSyncFailure);
+    } finally {
+      await itDb.close();
+      await enDb.close();
+    }
   });
 
   it('keeps one job definition: only texts change between locales', () => {

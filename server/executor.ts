@@ -1,14 +1,16 @@
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import type { AgentTransportManager } from './agentTransport.js';
 import { redactSecrets } from './crypto.js';
 import type { DagService } from './dag.js';
 import type { ControlPlaneDb } from './db.js';
+import type { JobRow, JobRunRow } from './db/repositories/jobsRepo.js';
 import { eventBus } from './eventBus.js';
 import type { KmsService } from './kms.js';
+import { logger } from './logger.js';
 import type { RunLogBatcher } from './logBatcher.js';
 import { executeNativeConnector, isNativeConnectorRuntime } from './nativeConnectors.js';
 import type { ResultDeliveryService } from './resultDelivery.js';
@@ -115,6 +117,7 @@ export interface TriggerRunOptions {
 export class JobExecutor {
   private activeRuns = new Map<string, ActiveExecution>();
   private retryTimers = new Set<NodeJS.Timeout>();
+  private pendingXcomWrites = new Map<string, Promise<unknown>[]>();
   private containerStatusCache: { checkedAt: number; status: ContainerRuntimeStatus } | null = null;
   private agentTransport: AgentTransportManager | null = null;
   private dagService: DagService | null = null;
@@ -122,6 +125,7 @@ export class JobExecutor {
   private telemetry: TelemetryService | null = null;
   private logBatcher: RunLogBatcher | null = null;
   private resultDelivery: ResultDeliveryService | null = null;
+  private readonly nodeId = `exec-${os.hostname()}-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
 
   constructor(
     private readonly store: ControlPlaneDb,
@@ -201,14 +205,12 @@ export class JobExecutor {
     }));
   }
 
-  public isJobRunning(jobId: string): boolean {
+  public async isJobRunning(jobId: string): Promise<boolean> {
     for (const active of this.activeRuns.values()) {
       if (active.jobId === jobId) return true;
     }
-    const row = this.store.db
-      .prepare(`SELECT COUNT(*) as c FROM job_runs WHERE job_id = ? AND status IN ('QUEUED', 'RUNNING')`)
-      .get(jobId) as { c: number };
-    return row.c > 0;
+    const count = await this.store.repos.jobs.countActiveRunsForJob(jobId);
+    return count > 0;
   }
 
   public shutdown(): void {
@@ -222,42 +224,30 @@ export class JobExecutor {
     this.activeRuns.clear();
   }
 
-  public recoverOrphanedRuns(): number {
-    const now = new Date().toISOString();
-    const res = this.store.db
-      .prepare(
-        `UPDATE job_runs
-         SET status = 'FAILED', error_message = 'Worker restarted before completion', finished_at = ?
-         WHERE status IN ('QUEUED', 'RUNNING')`
-      )
-      .run(now);
-    this.store.db.prepare(`UPDATE jobs SET status = 'ACTIVE' WHERE status = 'RUNNING'`).run();
-    return Number(res.changes);
+  public async recoverOrphanedRuns(): Promise<number> {
+    return this.store.repos.jobs.recoverOrphanedRuns(new Date());
   }
 
   /**
    * Periodic SRE Lease Expiry Watchdog: reaps remote agent runs whose lease or heartbeat expired,
    * unlocking FORBID_OVERLAP and routing them through normal retry / DLQ semantics.
    */
-  public reapExpiredRemoteLeases(nowMs = Date.now()): number {
+  public async reapExpiredRemoteLeases(nowMs = Date.now()): Promise<number> {
     if (!this.agentTransport) return 0;
-    const expired = this.agentTransport.findExpiredRemoteLeases(nowMs);
+    const expired = await this.agentTransport.findExpiredRemoteLeases(nowMs);
     let reaped = 0;
 
     for (const item of expired) {
-      const run = this.getRunById(item.runId);
-      const job = this.getJobById(item.jobId);
+      const [run, job] = await Promise.all([this.getRunById(item.runId), this.getJobById(item.jobId)]);
       if (!run || !job || run.status !== 'RUNNING') continue;
 
-      this.store.db
-        .prepare("UPDATE agent_dispatch_queue SET status = 'EXPIRED' WHERE run_id = ?")
-        .run(item.runId);
+      await this.store.repos.operations.updateAgentDispatchStatus(item.runId, 'EXPIRED');
 
-      const { redactList } = this.resolveJobSecrets(job);
+      const { redactList } = await this.resolveJobSecrets(job);
       this.appendLog(item.runId, 'system', `[LEASE WATCHDOG] ${item.reason}`, redactList);
       const durationMs = Math.max(1, nowMs - new Date(run.startedAt).getTime());
 
-      this.finalizeRun(job, run, job.status === 'PAUSED' ? 'PAUSED' : 'ACTIVE', {
+      await this.finalizeRun(job, run, job.status === 'PAUSED' ? 'PAUSED' : 'ACTIVE', {
         status: 'TIMEOUT',
         exitCode: 124,
         durationMs,
@@ -271,20 +261,19 @@ export class JobExecutor {
     return reaped;
   }
 
-  public getJobById(jobId: string): JobRecord | null {
-    const row = this.store.db.prepare('SELECT * FROM jobs WHERE id = ?').get(jobId) as Record<string, unknown> | undefined;
+  public async getJobById(jobId: string): Promise<JobRecord | null> {
+    const row = await this.store.repos.jobs.getJobById(jobId);
     if (!row) return null;
-    return mapJobRow(row);
+    return mapJobRecord(row);
   }
 
-  public resolveAllowedMounts(mountIds: string[]): AllowedMountRecord[] {
+  public async resolveAllowedMounts(mountIds: string[]): Promise<AllowedMountRecord[]> {
     if (!mountIds.length) return [];
-    const rows = this.store.db
-      .prepare('SELECT * FROM allowed_mounts WHERE enabled = 1')
-      .all() as Array<Record<string, unknown>>;
+    const rows = await this.store.repos.security.listAllowedMounts();
     const byId = new Map<string, AllowedMountRecord>();
     for (const r of rows) {
-      const m = mapAllowedMountRow(r);
+      if (!r.enabled) continue;
+      const m = mapAllowedMountRecord(r);
       byId.set(m.id, m);
     }
     const result: AllowedMountRecord[] = [];
@@ -296,29 +285,35 @@ export class JobExecutor {
   }
 
   public async triggerJob(jobId: string, options: TriggerRunOptions): Promise<JobRunRecord> {
-    const job = this.getJobById(jobId);
+    const job = await this.getJobById(jobId);
     if (!job) {
       throw new Error(`Job ${jobId} not found`);
     }
 
-    // Concurrency policy enforcement
-    if (this.isJobRunning(jobId)) {
-      if (job.concurrencyPolicy === 'FORBID_OVERLAP') {
+    const runId = `run_${crypto.randomBytes(8).toString('hex')}`;
+
+    // Distributed concurrency policy enforcement via PostgreSQL job_concurrency_locks
+    if (job.concurrencyPolicy === 'FORBID_OVERLAP') {
+      const lockTtlMs = Math.max(30_000, (job.timeoutSeconds + 60) * 1000);
+      const acquired = await this.store.repos.jobs.acquireJobLock(jobId, runId, this.nodeId, lockTtlMs);
+      if (!acquired || (await this.isJobRunning(jobId))) {
+        if (acquired) {
+          await this.store.repos.jobs.releaseJobLock(jobId, runId);
+        }
         const err = new Error(`Concurrency lock active: job "${job.name}" is already running (FORBID_OVERLAP)`);
         (err as Error & { code?: string }).code = 'CONCURRENCY_CONFLICT';
         throw err;
       }
-      if (job.concurrencyPolicy === 'REPLACE') {
-        for (const active of this.activeRuns.values()) {
-          if (active.jobId === jobId) {
-            this.killRun(active.runId);
-          }
+    } else if (job.concurrencyPolicy === 'REPLACE' && (await this.isJobRunning(jobId))) {
+      for (const active of this.activeRuns.values()) {
+        if (active.jobId === jobId) {
+          await this.killRun(active.runId);
         }
       }
     }
 
-    const runId = `run_${crypto.randomBytes(8).toString('hex')}`;
-    const startedAt = new Date().toISOString();
+    const startedAtDate = new Date();
+    const startedAt = startedAtDate.toISOString();
     const attempt = options.attempt ?? 1;
     const maxAttempts = options.dryRun ? 1 : job.maxRetries + 1;
     const envOverrides = sanitizeEnvRecord(options.envOverrides ?? {});
@@ -353,44 +348,40 @@ export class JobExecutor {
           traceparent: formatTraceparent(options.traceId || generateTraceId(), generateSpanId(), true),
         };
 
-    this.store.db
-      .prepare(
-        `INSERT INTO job_runs (
-          id, job_id, version, trigger, status, dry_run, exit_code, duration_ms,
-          worker, execution_mode, fallback_reason, agent_id, pid, attempt, max_attempts,
-          error_message, env_overrides_json, workflow_run_id, correlation_id, callback_url,
-          trace_id, span_id, started_at, finished_at
-        ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL, NULL, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL)`
-      )
-      .run(
-        runId,
-        job.id,
-        job.currentVersion,
-        options.trigger,
-        initialStatus,
-        options.dryRun ? 1 : 0,
-        workerLabel,
-        initialExecutionMode,
-        attempt,
-        maxAttempts,
-        JSON.stringify(envOverrides),
-        workflowRunId,
-        correlationId,
-        callbackUrl,
-        traceCtx.traceId,
-        traceCtx.spanId,
-        startedAt
-      );
+    await this.store.repos.jobs.createRun({
+      id: runId,
+      jobId: job.id,
+      version: job.currentVersion,
+      trigger: options.trigger,
+      status: initialStatus,
+      dryRun: options.dryRun ? 1 : 0,
+      exitCode: null,
+      durationMs: null,
+      worker: workerLabel,
+      executionMode: initialExecutionMode,
+      fallbackReason: null,
+      agentId: null,
+      pid: null,
+      attempt,
+      maxAttempts,
+      errorMessage: null,
+      envOverridesJson: JSON.stringify(envOverrides),
+      workflowRunId,
+      correlationId,
+      callbackUrl,
+      traceId: traceCtx.traceId,
+      spanId: traceCtx.spanId,
+      startedAt: startedAtDate,
+      finishedAt: null,
+    });
 
     if (options.dlqId) {
-      this.store.db
-        .prepare('UPDATE job_dlq SET replayed = 1, replayed_run_id = ? WHERE id = ?')
-        .run(runId, options.dlqId);
+      await this.store.repos.jobs.markDlqReplayed(options.dlqId, runId);
     }
 
     const previousStatus = job.status;
     if (previousStatus === 'ACTIVE' || previousStatus === 'FAILING') {
-      this.store.db.prepare('UPDATE jobs SET status = ? WHERE id = ?').run('RUNNING', job.id);
+      await this.store.repos.jobs.updateJob(job.id, { status: 'RUNNING' });
     }
 
     const runRecord: JobRunRecord = {
@@ -433,7 +424,7 @@ export class JobExecutor {
 
     if (isRemoteTarget) {
       if (!this.agentTransport) {
-        this.finalizeRun(job, runRecord, previousStatus, {
+        await this.finalizeRun(job, runRecord, previousStatus, {
           status: 'FAILED',
           exitCode: 1,
           durationMs: 1,
@@ -442,8 +433,11 @@ export class JobExecutor {
           killedByUser: false,
         });
       } else {
-        const { envMap, redactList } = this.resolveJobSecrets(job);
-        const xcomEnv = this.xcom ? this.xcom.buildDownstreamEnv(workflowRunId) : {};
+        const [{ envMap, redactList }, xcomEnv, resolvedMounts] = await Promise.all([
+          this.resolveJobSecrets(job),
+          this.xcom ? this.xcom.buildDownstreamEnv(workflowRunId) : Promise.resolve({}),
+          this.resolveAllowedMounts(job.allowedMountIds),
+        ]);
         const mergedEnv = {
           ...envMap,
           ...xcomEnv,
@@ -452,7 +446,7 @@ export class JobExecutor {
           CRONFORGE_TRACE_ID: traceCtx.traceId,
           TRACEPARENT: traceCtx.traceparent,
         };
-        const mounts = this.resolveAllowedMounts(job.allowedMountIds).map((m) => ({
+        const mounts = resolvedMounts.map((m) => ({
           hostPath: m.hostPath,
           containerPath: m.containerPath,
           accessMode: m.accessMode,
@@ -484,7 +478,7 @@ export class JobExecutor {
           redactList
         );
       }
-      return this.getRunById(runId) ?? runRecord;
+      return (await this.getRunById(runId)) ?? runRecord;
     }
 
     // Execute locally asynchronously while returning the created run immediately
@@ -493,14 +487,14 @@ export class JobExecutor {
     return runRecord;
   }
 
-  public appendRemoteLogs(
+  public async appendRemoteLogs(
     runId: string,
     entries: Array<{ stream?: string; line?: string }>
-  ): number {
-    const run = this.getRunById(runId);
+  ): Promise<number> {
+    const run = await this.getRunById(runId);
     if (!run) return 0;
-    const job = this.getJobById(run.jobId);
-    const { redactList } = job ? this.resolveJobSecrets(job) : { redactList: [] };
+    const job = await this.getJobById(run.jobId);
+    const { redactList } = job ? await this.resolveJobSecrets(job) : { redactList: [] };
 
     let count = 0;
     for (const entry of entries) {
@@ -509,7 +503,7 @@ export class JobExecutor {
       const line = String(entry.line ?? '');
       this.appendLog(runId, stream, line, redactList);
       if (stream === 'stdout' && this.xcom && run.workflowRunId) {
-        this.xcom.captureFromLogLine({
+        await this.xcom.captureFromLogLine({
           workflowRunId: run.workflowRunId,
           runId,
           jobId: run.jobId,
@@ -522,7 +516,7 @@ export class JobExecutor {
     return count;
   }
 
-  public completeRemoteRun(
+  public async completeRemoteRun(
     runId: string,
     result: {
       status: RunStatus;
@@ -532,22 +526,23 @@ export class JobExecutor {
       executionMode?: ExecutionMode;
       fallbackReason?: string | null;
     }
-  ): JobRunRecord | null {
-    const run = this.getRunById(runId);
+  ): Promise<JobRunRecord | null> {
+    const run = await this.getRunById(runId);
     if (!run) return null;
-    const job = this.getJobById(run.jobId);
+    const job = await this.getJobById(run.jobId);
     if (!job) return null;
 
     if (result.executionMode || result.fallbackReason !== undefined) {
-      this.store.db
-        .prepare('UPDATE job_runs SET execution_mode = ?, fallback_reason = ? WHERE id = ?')
-        .run(result.executionMode ?? run.executionMode, result.fallbackReason ?? run.fallbackReason, runId);
+      await this.store.repos.jobs.updateRun(runId, {
+        executionMode: result.executionMode ?? run.executionMode,
+        fallbackReason: result.fallbackReason ?? run.fallbackReason,
+      });
     }
 
-    this.agentTransport?.markDispatchCompleted(runId);
+    await this.agentTransport?.markDispatchCompleted(runId);
 
-    const { redactList } = this.resolveJobSecrets(job);
-    this.finalizeRun(job, run, job.status === 'PAUSED' ? 'PAUSED' : 'ACTIVE', {
+    const { redactList } = await this.resolveJobSecrets(job);
+    await this.finalizeRun(job, run, job.status === 'PAUSED' ? 'PAUSED' : 'ACTIVE', {
       status: result.status,
       exitCode: result.exitCode,
       durationMs: Math.max(1, Number(result.durationMs || 1)),
@@ -559,27 +554,21 @@ export class JobExecutor {
     return this.getRunById(runId);
   }
 
-  public killRun(runId: string): boolean {
+  public async killRun(runId: string): Promise<boolean> {
     const active = this.activeRuns.get(runId);
     if (!active) {
-      const row = this.store.db
-        .prepare(`SELECT id, job_id FROM job_runs WHERE id = ? AND status IN ('QUEUED', 'RUNNING')`)
-        .get(runId) as { id: string; job_id: string } | undefined;
-      if (!row) return false;
-      const now = new Date().toISOString();
-      this.store.db
-        .prepare(`UPDATE job_runs SET status = 'KILLED', error_message = 'Terminated by operator', finished_at = ? WHERE id = ?`)
-        .run(now, runId);
-      this.store.db
-        .prepare(`UPDATE agent_dispatch_queue SET status = 'COMPLETED' WHERE run_id = ?`)
-        .run(runId);
+      const now = new Date();
+      const killed = await this.store.repos.jobs.killActiveRunRecord(runId, now);
+      if (!killed) return false;
+      await this.store.repos.operations.updateAgentDispatchStatus(runId, 'COMPLETED');
+      await this.store.repos.jobs.releaseJobLock(killed.jobId, runId);
       eventBus.emitRunStatus({
         runId,
-        jobId: row.job_id,
+        jobId: killed.jobId,
         status: 'KILLED',
         exitCode: 137,
         durationMs: 0,
-        finishedAt: now,
+        finishedAt: now.toISOString(),
       });
       return true;
     }
@@ -591,7 +580,7 @@ export class JobExecutor {
   }
 
   public async waitForRunCompletion(runId: string, timeoutMs = 15_000): Promise<JobRunRecord> {
-    const existing = this.getRunById(runId);
+    const existing = await this.getRunById(runId);
     if (existing && existing.status !== 'RUNNING' && existing.status !== 'QUEUED') {
       return existing;
     }
@@ -606,24 +595,21 @@ export class JobExecutor {
         if (ev.status !== 'RUNNING' && ev.status !== 'QUEUED') {
           clearTimeout(timer);
           off();
-          const finalRun = this.getRunById(runId);
-          if (finalRun) resolve(finalRun);
-          else reject(new Error(`Run ${runId} disappeared`));
+          void this.getRunById(runId)
+            .then((finalRun) => {
+              if (finalRun) resolve(finalRun);
+              else reject(new Error(`Run ${runId} disappeared`));
+            })
+            .catch(reject);
         }
       });
     });
   }
 
-  public getRunById(runId: string): JobRunRecord | null {
-    const row = this.store.db
-      .prepare(
-        `SELECT r.*, j.name as job_name, j.runtime as job_runtime
-         FROM job_runs r JOIN jobs j ON j.id = r.job_id
-         WHERE r.id = ?`
-      )
-      .get(runId) as Record<string, unknown> | undefined;
+  public async getRunById(runId: string): Promise<JobRunRecord | null> {
+    const row = await this.store.repos.jobs.getRunWithJobById(runId);
     if (!row) return null;
-    return mapRunRow(row);
+    return mapRunRecord(row);
   }
 
   private resolveExecutionBackend(): 'node' | 'rust' {
@@ -636,74 +622,89 @@ export class JobExecutor {
     return 'node';
   }
 
-  public resolveSecretsForKeys(
+  public async resolveSecretsForKeys(
     secretKeys: string[],
     jobId?: string | null
-  ): { envMap: Record<string, string>; redactList: string[] } {
+  ): Promise<{ envMap: Record<string, string>; redactList: string[] }> {
     const envMap: Record<string, string> = {};
     const redactList: string[] = [];
 
     if (secretKeys.length === 0) return { envMap, redactList };
 
-    const rows = (
-      jobId
-        ? this.store.db
-            .prepare(
-              `SELECT key_name, scope, job_id, ciphertext FROM secrets_vault
-               WHERE (scope = 'global') OR (scope = 'job' AND job_id = ?)`
-            )
-            .all(jobId)
-        : this.store.db
-            .prepare(`SELECT key_name, scope, job_id, ciphertext FROM secrets_vault WHERE scope = 'global'`)
-            .all()
-    ) as Array<{ key_name: string; scope: string; job_id: string | null; ciphertext: string }>;
+    const rows = await this.store.repos.security.listSecretsForJob(jobId);
 
     const byName = new Map<string, { ciphertext: string; scope: string }>();
     for (const r of rows) {
-      if (!secretKeys.includes(r.key_name)) continue;
-      const existing = byName.get(r.key_name);
+      if (!secretKeys.includes(r.keyName)) continue;
+      const existing = byName.get(r.keyName);
       if (!existing || r.scope === 'job') {
-        byName.set(r.key_name, { ciphertext: r.ciphertext, scope: r.scope });
+        byName.set(r.keyName, { ciphertext: r.ciphertext, scope: r.scope });
       }
     }
 
     for (const [keyName, entry] of byName.entries()) {
       try {
-        const plain = this.kms.decrypt(entry.ciphertext);
+        const plain = await this.kms.decrypt(entry.ciphertext);
         envMap[keyName] = plain;
         if (plain.length >= 4 && keyName !== 'APP_ENV') {
           redactList.push(plain);
         }
-      } catch {
-        // Skip unreadable dev-ephemeral secret gracefully
+      } catch (err) {
+        logger.debug({ err, keyName }, 'Skipped unreadable secret key during job execution');
       }
     }
 
     return { envMap, redactList };
   }
 
-  private resolveJobSecrets(job: JobRecord): { envMap: Record<string, string>; redactList: string[] } {
+  private async resolveJobSecrets(job: JobRecord): Promise<{ envMap: Record<string, string>; redactList: string[] }> {
     return this.resolveSecretsForKeys(job.secretKeys, job.id);
   }
 
-  private appendLog(runId: string, stream: 'stdout' | 'stderr' | 'system', rawLine: string, redactValues: string[]): void {
+  private trackXcomWrite(runId: string, promise: Promise<unknown>): void {
+    const list = this.pendingXcomWrites.get(runId) ?? [];
+    list.push(
+      promise.catch((err) => {
+        logger.debug({ err, runId }, 'XCom capture write failed');
+      })
+    );
+    this.pendingXcomWrites.set(runId, list);
+  }
+
+  private async flushPendingXcomWrites(runId: string): Promise<void> {
+    const list = this.pendingXcomWrites.get(runId);
+    if (!list || list.length === 0) return;
+    this.pendingXcomWrites.delete(runId);
+    await Promise.allSettled(list);
+  }
+
+  private appendLog(
+    runId: string,
+    stream: 'stdout' | 'stderr' | 'system',
+    rawLine: string,
+    redactValues: string[]
+  ): void {
     const ts = new Date().toISOString();
     const safeLine = redactSecrets(rawLine, redactValues);
     if (this.logBatcher) {
       this.logBatcher.enqueue(runId, stream, safeLine, ts);
       return;
     }
-    const res = this.store.db
-      .prepare('INSERT INTO job_run_logs (run_id, ts, stream, line) VALUES (?, ?, ?, ?)')
-      .run(runId, ts, stream, safeLine);
 
-    eventBus.emitRunLog({
-      id: Number(res.lastInsertRowid),
-      runId,
-      ts,
-      stream,
-      line: safeLine,
-    });
+    void this.store.repos.jobs
+      .insertSingleLogLine({ runId, ts, stream, line: safeLine })
+      .then((id) => {
+        eventBus.emitRunLog({
+          id,
+          runId,
+          ts,
+          stream,
+          line: safeLine,
+        });
+      })
+      .catch((err) => {
+        logger.error({ err, runId }, 'Failed to insert single run log line');
+      });
   }
 
   private terminateProcessGroup(active: ActiveExecution): void {
@@ -722,7 +723,7 @@ export class JobExecutor {
       try {
         active.child?.kill('SIGTERM');
       } catch {
-        // already exited
+        // Process already exited
       }
     }
     setTimeout(() => {
@@ -736,7 +737,7 @@ export class JobExecutor {
         try {
           active.child?.kill('SIGKILL');
         } catch {
-          // already exited
+          // Process already exited
         }
       }
     }, 1200).unref();
@@ -749,8 +750,10 @@ export class JobExecutor {
     backend: 'node' | 'rust'
   ): Promise<void> {
     const startedMs = Date.now();
-    const { envMap, redactList } = this.resolveJobSecrets(job);
-    const xcomEnv = this.xcom && run.workflowRunId ? this.xcom.buildDownstreamEnv(run.workflowRunId) : {};
+    const [{ envMap, redactList }, xcomEnv] = await Promise.all([
+      this.resolveJobSecrets(job),
+      this.xcom && run.workflowRunId ? this.xcom.buildDownstreamEnv(run.workflowRunId) : Promise.resolve({}),
+    ]);
     const traceparent = run.traceId && run.spanId ? formatTraceparent(run.traceId, run.spanId, true) : undefined;
     const mergedEnv: Record<string, string> = {
       ...envMap,
@@ -795,7 +798,7 @@ export class JobExecutor {
       try {
         fs.chmodSync(runDir, 0o700);
       } catch {
-        // ignore chmod on win32
+        // Ignore chmod on Windows
       }
 
       if (job.runtime === 'http') {
@@ -804,10 +807,12 @@ export class JobExecutor {
         exitCode = httpRes.exitCode;
         errorMessage = httpRes.errorMessage;
       } else if (isNativeConnectorRuntime(job.runtime)) {
-        this.store.db
-          .prepare('UPDATE job_runs SET execution_mode = ?, worker = ? WHERE id = ?')
-          .run('native-connector', 'native-connector-engine', run.id);
-        const mounts = this.resolveAllowedMounts(job.allowedMountIds).map((m) => ({
+        await this.store.repos.jobs.updateRun(run.id, {
+          executionMode: 'native-connector',
+          worker: 'native-connector-engine',
+        });
+        const resolvedMounts = await this.resolveAllowedMounts(job.allowedMountIds);
+        const mounts = resolvedMounts.map((m) => ({
           hostPath: m.hostPath,
           containerPath: m.containerPath,
           accessMode: m.accessMode,
@@ -826,14 +831,17 @@ export class JobExecutor {
           log: (stream, line) => this.appendLog(run.id, stream, line, redactList),
           emitXcom: (key, value) => {
             if (this.xcom && run.workflowRunId && !run.dryRun) {
-              this.xcom.recordOutput({
-                workflowRunId: run.workflowRunId,
-                runId: run.id,
-                jobId: job.id,
-                key,
-                value,
-                redactValues: redactList,
-              });
+              this.trackXcomWrite(
+                run.id,
+                this.xcom.recordOutput({
+                  workflowRunId: run.workflowRunId,
+                  runId: run.id,
+                  jobId: job.id,
+                  key,
+                  value,
+                  redactValues: redactList,
+                })
+              );
             }
           },
         });
@@ -842,7 +850,7 @@ export class JobExecutor {
         errorMessage = active.killedByUser ? 'Connector execution cancelled by operator' : nativeRes.errorMessage;
       } else if (job.isolationMode === 'docker') {
         const containerRuntime = this.detectContainerRuntime();
-        const sandboxPolicy = this.store.getSetting<SandboxPolicyConfig>('sandbox_policy', {
+        const sandboxPolicy = await this.store.getSetting<SandboxPolicyConfig>('sandbox_policy', {
           defaultIsolation: 'local',
           defaultImages: DEFAULT_CONTAINER_IMAGES,
           defaultMemoryMb: 256,
@@ -852,9 +860,11 @@ export class JobExecutor {
         });
 
         if (containerRuntime.available && containerRuntime.engine) {
-          this.store.db
-            .prepare('UPDATE job_runs SET execution_mode = ?, fallback_reason = NULL, worker = ? WHERE id = ?')
-            .run('docker-ephemeral', `${containerRuntime.engine}-ephemeral`, run.id);
+          await this.store.repos.jobs.updateRun(run.id, {
+            executionMode: 'docker-ephemeral',
+            fallbackReason: null,
+            worker: `${containerRuntime.engine}-ephemeral`,
+          });
           const dockerRes = await this.executeWithContainerSandbox(
             containerRuntime.engine,
             job,
@@ -871,9 +881,10 @@ export class JobExecutor {
         } else if (sandboxPolicy.allowFallbackToLocal) {
           const scriptRt = job.runtime as ScriptRuntime;
           const fallbackMsg = `Docker/Podman daemon unavailable on host — executed in isolated local sandbox (requested image=${job.containerImage || sandboxPolicy.defaultImages[scriptRt] || DEFAULT_CONTAINER_IMAGES[scriptRt]}, limits=${job.memoryLimitMb}MB/${job.cpuLimit}vCPU)`;
-          this.store.db
-            .prepare('UPDATE job_runs SET execution_mode = ?, fallback_reason = ? WHERE id = ?')
-            .run('local-sandbox', fallbackMsg, run.id);
+          await this.store.repos.jobs.updateRun(run.id, {
+            executionMode: 'local-sandbox',
+            fallbackReason: fallbackMsg,
+          });
           this.appendLog(run.id, 'system', `[SANDBOX FALLBACK] ${fallbackMsg}`, redactList);
 
           const fallbackRes =
@@ -886,7 +897,8 @@ export class JobExecutor {
         } else {
           status = 'FAILED';
           exitCode = 125;
-          errorMessage = 'Docker/Podman daemon is unavailable and local sandbox fallback is disabled by security policy.';
+          errorMessage =
+            'Docker/Podman daemon is unavailable and local sandbox fallback is disabled by security policy.';
           this.appendLog(run.id, 'stderr', errorMessage, redactList);
         }
       } else if (backend === 'rust') {
@@ -908,13 +920,13 @@ export class JobExecutor {
       this.activeRuns.delete(run.id);
       try {
         fs.rmSync(runDir, { recursive: true, force: true });
-      } catch {
-        // best-effort cleanup
+      } catch (err) {
+        logger.debug({ err, runDir }, 'Best-effort runDir cleanup failed');
       }
     }
 
     const durationMs = Math.max(1, Date.now() - startedMs);
-    this.finalizeRun(job, run, previousJobStatus, {
+    await this.finalizeRun(job, run, previousJobStatus, {
       status,
       exitCode,
       durationMs,
@@ -937,8 +949,12 @@ export class JobExecutor {
       killedByUser: boolean;
     }
   ): Promise<void> {
-    const finishedAt = new Date().toISOString();
+    const finishedAtDate = new Date();
+    const finishedAt = finishedAtDate.toISOString();
     const { status, exitCode, durationMs, errorMessage, redactList, killedByUser } = outcome;
+
+    // Ensure all XCom writes captured during stdout streaming are committed before result finalization
+    await this.flushPendingXcomWrites(run.id);
 
     this.appendLog(
       run.id,
@@ -950,10 +966,15 @@ export class JobExecutor {
     // Flush batched logs and finalize versioned cronforge.result.v1 + Transactional Outbox
     // BEFORE marking job_runs terminal so polling clients immediately see READY on GET /result
     if (this.logBatcher) {
-      await this.logBatcher.flush().catch(() => {});
+      await this.logBatcher.flush().catch((err) => {
+        logger.warn({ err, runId: run.id }, 'LogBatcher flush failed during finalizeRun');
+      });
     }
 
-    let finalizedResult: { envelope: { integrity: { sha256: string }; output: unknown }; includeOutputInCallback: boolean } | null = null;
+    let finalizedResult: {
+      envelope: { integrity: { sha256: string }; output: unknown };
+      includeOutputInCallback: boolean;
+    } | null = null;
     if (this.resultDelivery && !run.dryRun) {
       try {
         finalizedResult = await this.resultDelivery.finalizeRunResult({
@@ -967,34 +988,34 @@ export class JobExecutor {
           redactList,
         });
       } catch (err) {
-        console.error('[CronForge ResultDelivery] finalizeRunResult error:', err);
+        logger.error({ err, runId: run.id, jobId: job.id }, 'ResultDelivery finalizeRunResult failed');
       }
     }
 
-    this.store.db
-      .prepare(
-        `UPDATE job_runs
-         SET status = ?, exit_code = ?, duration_ms = ?, error_message = ?, finished_at = ?
-         WHERE id = ?`
-      )
-      .run(status, exitCode, durationMs, errorMessage, finishedAt, run.id);
+    await this.store.repos.jobs.updateRun(run.id, {
+      status,
+      exitCode,
+      durationMs,
+      errorMessage,
+      finishedAt: finishedAtDate,
+    });
 
-    const avgRow = this.store.db
-      .prepare('SELECT COALESCE(AVG(duration_ms), 0) as avg_ms FROM job_runs WHERE job_id = ? AND duration_ms IS NOT NULL')
-      .get(job.id) as { avg_ms: number };
+    // Release distributed concurrency lock once run transitions to terminal state
+    await this.store.repos.jobs.releaseJobLock(job.id, run.id).catch((err) => {
+      logger.warn({ err, jobId: job.id, runId: run.id }, 'Failed releasing distributed job concurrency lock');
+    });
 
-    const nextJobStatus =
-      previousJobStatus === 'PAUSED'
-        ? 'PAUSED'
-        : status === 'SUCCESS'
-          ? 'ACTIVE'
-          : 'FAILING';
+    const avgMs = await this.store.repos.jobs.getAverageDurationMs(job.id);
 
-    this.store.db
-      .prepare(
-        `UPDATE jobs SET status = ?, last_run_at = ?, last_run_status = ?, avg_duration_ms = ?, updated_at = ? WHERE id = ?`
-      )
-      .run(nextJobStatus, finishedAt, status, Math.round(avgRow.avg_ms), finishedAt, job.id);
+    const nextJobStatus = previousJobStatus === 'PAUSED' ? 'PAUSED' : status === 'SUCCESS' ? 'ACTIVE' : 'FAILING';
+
+    await this.store.repos.jobs.updateJob(job.id, {
+      status: nextJobStatus,
+      lastRunAt: finishedAtDate,
+      lastRunStatus: status,
+      avgDurationMs: avgMs,
+      updatedAt: finishedAtDate,
+    });
 
     eventBus.emitRunStatus({
       runId: run.id,
@@ -1052,28 +1073,27 @@ export class JobExecutor {
             workflowRunId: run.workflowRunId ?? undefined,
             correlationId: run.correlationId ?? undefined,
             callbackUrl: run.callbackUrl ?? undefined,
-          }).catch(() => {});
+          }).catch((err) => {
+            logger.warn({ err, jobId: job.id, runId: run.id }, 'Automatic retry trigger failed');
+          });
         }, delayMs);
         timer.unref();
         this.retryTimers.add(timer);
       } else if (!run.dryRun) {
         const dlqId = `dlq_${crypto.randomBytes(8).toString('hex')}`;
-        const errorCode = status === 'TIMEOUT' ? 'TIMEOUT' : status === 'KILLED' ? 'KILLED' : `EXIT_${exitCode ?? 'ERR'}`;
-        this.store.db
-          .prepare(
-            `INSERT INTO job_dlq (id, run_id, job_id, exit_code, error_code, error_summary, env_overrides_json, replayed, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
-          )
-          .run(
-            dlqId,
-            run.id,
-            job.id,
-            exitCode,
-            errorCode,
-            errorMessage ?? `Job terminated with status ${status}`,
-            JSON.stringify(run.envOverrides),
-            finishedAt
-          );
+        const errorCode =
+          status === 'TIMEOUT' ? 'TIMEOUT' : status === 'KILLED' ? 'KILLED' : `EXIT_${exitCode ?? 'ERR'}`;
+        await this.store.repos.jobs.insertDlq({
+          id: dlqId,
+          runId: run.id,
+          jobId: job.id,
+          exitCode,
+          errorCode,
+          errorSummary: errorMessage ?? `Job terminated with status ${status}`,
+          envOverridesJson: JSON.stringify(run.envOverrides),
+          replayed: 0,
+          createdAt: finishedAtDate,
+        });
       }
 
       if (willRetry) {
@@ -1129,7 +1149,7 @@ export class JobExecutor {
 
     // Trigger downstream DAG children (parallel fan-out & ALL_PARENTS/ANY_PARENT join)
     if (this.dagService && !run.dryRun && run.workflowRunId) {
-      const readyChildren = this.dagService.resolveReadyChildren(job.id, status, run.workflowRunId);
+      const readyChildren = await this.dagService.resolveReadyChildren(job.id, status, run.workflowRunId);
       for (const child of readyChildren) {
         this.appendLog(
           run.id,
@@ -1156,7 +1176,9 @@ export class JobExecutor {
 
     // Offload large completed run logs to Garage S3 object storage when configured
     if (this.logBatcher) {
-      void this.logBatcher.offloadRunIfNeeded(run.id).catch(() => {});
+      void this.logBatcher.offloadRunIfNeeded(run.id).catch((err) => {
+        logger.debug({ err, runId: run.id }, 'Garage S3 log offload skipped or failed');
+      });
     }
   }
 
@@ -1170,9 +1192,7 @@ export class JobExecutor {
     }
     try {
       const realTarget = fs.realpathSync(resolved);
-      const realRoots = allowedRoots
-        .filter((root) => fs.existsSync(root))
-        .map((root) => fs.realpathSync(root));
+      const realRoots = allowedRoots.filter((root) => fs.existsSync(root)).map((root) => fs.realpathSync(root));
       const realAllowed = realRoots.some((root) => realTarget === root || realTarget.startsWith(root + path.sep));
       if (!realAllowed) {
         return fallbackDir;
@@ -1201,8 +1221,6 @@ export class JobExecutor {
 
     const scriptFileName = `script.${rt.ext}`;
     const scriptPath = path.join(runDir, scriptFileName);
-    // Container runs with --cap-drop=ALL (no CAP_DAC_OVERRIDE), so a non-root host UID's
-    // 0700 file cannot be read by container UID 0. Use 0555 (read+exec) on the :ro bind mount.
     fs.writeFileSync(scriptPath, job.scriptBody, { encoding: 'utf8', mode: 0o555 });
     try {
       fs.chmodSync(scriptPath, 0o555);
@@ -1211,11 +1229,9 @@ export class JobExecutor {
     }
 
     const image = validateContainerImageName(
-      job.containerImage?.trim() ||
-        policy.defaultImages[scriptRt] ||
-        DEFAULT_CONTAINER_IMAGES[scriptRt]
+      job.containerImage?.trim() || policy.defaultImages[scriptRt] || DEFAULT_CONTAINER_IMAGES[scriptRt]
     );
-    const mounts = this.resolveAllowedMounts(job.allowedMountIds);
+    const mounts = await this.resolveAllowedMounts(job.allowedMountIds);
     const containerScriptPath = `/workspace/${scriptFileName}`;
 
     const dockerArgs: string[] = [
@@ -1355,7 +1371,9 @@ export class JobExecutor {
 
       active.child = child;
       if (child.pid) {
-        this.store.db.prepare('UPDATE job_runs SET pid = ? WHERE id = ?').run(child.pid, run.id);
+        void this.store.repos.jobs.updateRun(run.id, { pid: child.pid }).catch((err) => {
+          logger.debug({ err, runId: run.id }, 'Failed recording child PID on job_run');
+        });
       }
 
       let totalBytes = 0;
@@ -1368,7 +1386,12 @@ export class JobExecutor {
         totalBytes += chunk.length;
         if (totalBytes > MAX_OUTPUT_BYTES) {
           truncated = true;
-          this.appendLog(run.id, 'system', `Output limit (${MAX_OUTPUT_BYTES} bytes) reached; further output truncated.`, redactList);
+          this.appendLog(
+            run.id,
+            'system',
+            `Output limit (${MAX_OUTPUT_BYTES} bytes) reached; further output truncated.`,
+            redactList
+          );
           return;
         }
         const text = chunk.toString('utf8');
@@ -1379,13 +1402,16 @@ export class JobExecutor {
           for (const line of lines) {
             this.appendLog(run.id, 'stdout', line, redactList);
             if (!run.dryRun && this.xcom && run.workflowRunId) {
-              this.xcom.captureFromLogLine({
-                workflowRunId: run.workflowRunId,
-                runId: run.id,
-                jobId: job.id,
-                line,
-                redactValues: redactList,
-              });
+              this.trackXcomWrite(
+                run.id,
+                this.xcom.captureFromLogLine({
+                  workflowRunId: run.workflowRunId,
+                  runId: run.id,
+                  jobId: job.id,
+                  line,
+                  redactValues: redactList,
+                })
+              );
             }
           }
         } else {
@@ -1427,13 +1453,16 @@ export class JobExecutor {
         if (stdoutBuf.length > 0) {
           this.appendLog(run.id, 'stdout', stdoutBuf, redactList);
           if (!run.dryRun && this.xcom && run.workflowRunId) {
-            this.xcom.captureFromLogLine({
-              workflowRunId: run.workflowRunId,
-              runId: run.id,
-              jobId: job.id,
-              line: stdoutBuf,
-              redactValues: redactList,
-            });
+            this.trackXcomWrite(
+              run.id,
+              this.xcom.captureFromLogLine({
+                workflowRunId: run.workflowRunId,
+                runId: run.id,
+                jobId: job.id,
+                line: stdoutBuf,
+                redactValues: redactList,
+              })
+            );
           }
         }
         if (stderrBuf.length > 0) this.appendLog(run.id, 'stderr', stderrBuf, redactList);
@@ -1572,7 +1601,12 @@ export class JobExecutor {
     const safeUrl = await assertSafeOutboundUrl(targetUrl);
 
     if (run.dryRun) {
-      this.appendLog(run.id, 'system', `Dry-run HTTP verification: ${method} ${safeUrl.toString()} passed SSRF guard.`, redactList);
+      this.appendLog(
+        run.id,
+        'system',
+        `Dry-run HTTP verification: ${method} ${safeUrl.toString()} passed SSRF guard.`,
+        redactList
+      );
       return { status: 'SUCCESS', exitCode: 0, errorMessage: null };
     }
 
@@ -1622,7 +1656,12 @@ export class JobExecutor {
             activeHeaders = stripped;
           }
           currentUrl = nextUrl;
-          this.appendLog(run.id, 'system', `Following validated redirect (${resp.status}) -> ${currentUrl.toString()}`, redactList);
+          this.appendLog(
+            run.id,
+            'system',
+            `Following validated redirect (${resp.status}) -> ${currentUrl.toString()}`,
+            redactList
+          );
           continue;
         }
         break;
@@ -1644,7 +1683,11 @@ export class JobExecutor {
         return { status: 'KILLED', exitCode: 137, errorMessage: 'HTTP request aborted by operator' };
       }
       if (active.timedOut) {
-        return { status: 'TIMEOUT', exitCode: 124, errorMessage: `HTTP request timed out after ${job.timeoutSeconds}s` };
+        return {
+          status: 'TIMEOUT',
+          exitCode: 124,
+          errorMessage: `HTTP request timed out after ${job.timeoutSeconds}s`,
+        };
       }
       return { status: 'FAILED', exitCode: 1, errorMessage: err instanceof Error ? err.message : 'HTTP error' };
     } finally {
@@ -1663,108 +1706,119 @@ function sanitizeEnvRecord(input: Record<string, string>): Record<string, string
   return out;
 }
 
-export function mapAllowedMountRow(row: Record<string, unknown>): AllowedMountRecord {
+export function mapAllowedMountRecord(row: {
+  id: string;
+  name: string;
+  hostPath: string;
+  containerPath: string;
+  accessMode: string;
+  description: string;
+  enabled: number;
+  createdBy: string;
+  createdAt: string;
+}): AllowedMountRecord {
   return {
-    id: String(row.id),
-    name: String(row.name),
-    hostPath: String(row.host_path),
-    containerPath: String(row.container_path),
-    accessMode: row.access_mode === 'rw' ? 'rw' : 'ro',
-    description: String(row.description ?? ''),
+    id: row.id,
+    name: row.name,
+    hostPath: row.hostPath,
+    containerPath: row.containerPath,
+    accessMode: row.accessMode === 'rw' ? 'rw' : 'ro',
+    description: row.description || '',
     enabled: Boolean(row.enabled),
-    createdBy: String(row.created_by),
-    createdAt: String(row.created_at),
+    createdBy: row.createdBy,
+    createdAt: row.createdAt,
   };
 }
 
-export function mapJobRow(row: Record<string, unknown>): JobRecord {
+export function mapJobRecord(row: JobRow): JobRecord {
   return {
-    id: String(row.id),
-    name: String(row.name),
-    slug: String(row.slug),
-    description: String(row.description ?? ''),
-    tags: JSON.parse(String(row.tags_json ?? '[]')) as string[],
-    runtime: String(row.runtime) as JobRuntime,
-    status: String(row.status) as JobRecord['status'],
-    cronExpression: String(row.cron_expression),
-    timezone: String(row.timezone),
-    workingDir: row.working_dir ? String(row.working_dir) : null,
-    timeoutSeconds: Number(row.timeout_seconds),
-    maxRetries: Number(row.max_retries),
-    retryBackoffSec: Number(row.retry_backoff_sec),
-    concurrencyPolicy: String(row.concurrency_policy) as JobRecord['concurrencyPolicy'],
-    misfirePolicy: (
-      row.misfire_policy === 'RUN_ONCE' || row.misfire_policy === 'CATCH_UP' ? row.misfire_policy : 'SKIP'
-    ) as JobRecord['misfirePolicy'],
-    misfireGraceSec: Number(row.misfire_grace_sec ?? 60),
-    holidayCalendar: (
-      row.holiday_calendar === 'IT' || row.holiday_calendar === 'US' || row.holiday_calendar === 'EU'
-        ? row.holiday_calendar
-        : 'none'
-    ) as JobRecord['holidayCalendar'],
-    blackoutWindows: JSON.parse(String(row.blackout_windows_json ?? '[]')) as JobRecord['blackoutWindows'],
-    expectedExitCode: Number(row.expected_exit_code),
-    secretKeys: JSON.parse(String(row.secret_keys_json ?? '[]')) as string[],
-    isolationMode: (row.isolation_mode === 'docker' ? 'docker' : 'local') as IsolationMode,
-    containerImage: row.container_image ? String(row.container_image) : null,
-    memoryLimitMb: Number(row.memory_limit_mb ?? 256),
-    cpuLimit: Number(row.cpu_limit ?? 0.5),
-    networkMode: (row.network_mode === 'bridge' ? 'bridge' : 'none') as ContainerNetworkMode,
-    allowedMountIds: JSON.parse(String(row.allowed_mount_ids_json ?? '[]')) as string[],
-    targetAgentTag: row.target_agent_tag ? String(row.target_agent_tag) : null,
-    currentVersion: Number(row.current_version),
-    scriptBody: String(row.script_body),
-    httpUrl: row.http_url ? String(row.http_url) : null,
-    httpMethod: row.http_method ? String(row.http_method) : null,
-    httpHeaders: JSON.parse(String(row.http_headers_json ?? '{}')) as Record<string, string>,
-    nextRunAt: row.next_run_at ? String(row.next_run_at) : null,
-    lastRunAt: row.last_run_at ? String(row.last_run_at) : null,
-    lastRunStatus: row.last_run_status ? (String(row.last_run_status) as RunStatus) : null,
-    avgDurationMs: Number(row.avg_duration_ms ?? 0),
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
+    id: row.id,
+    name: row.name,
+    slug: row.slug,
+    description: row.description || '',
+    tags: JSON.parse(row.tagsJson || '[]') as string[],
+    runtime: row.runtime as JobRuntime,
+    status: row.status as JobRecord['status'],
+    cronExpression: row.cronExpression,
+    timezone: row.timezone,
+    workingDir: row.workingDir,
+    timeoutSeconds: row.timeoutSeconds,
+    maxRetries: row.maxRetries,
+    retryBackoffSec: row.retryBackoffSec,
+    concurrencyPolicy: row.concurrencyPolicy as JobRecord['concurrencyPolicy'],
+    misfirePolicy: (row.misfirePolicy === 'RUN_ONCE' || row.misfirePolicy === 'CATCH_UP'
+      ? row.misfirePolicy
+      : 'SKIP') as JobRecord['misfirePolicy'],
+    misfireGraceSec: row.misfireGraceSec,
+    holidayCalendar: (row.holidayCalendar === 'IT' || row.holidayCalendar === 'US' || row.holidayCalendar === 'EU'
+      ? row.holidayCalendar
+      : 'none') as JobRecord['holidayCalendar'],
+    blackoutWindows: JSON.parse(row.blackoutWindowsJson || '[]') as JobRecord['blackoutWindows'],
+    expectedExitCode: row.expectedExitCode,
+    secretKeys: JSON.parse(row.secretKeysJson || '[]') as string[],
+    isolationMode: (row.isolationMode === 'docker' ? 'docker' : 'local') as IsolationMode,
+    containerImage: row.containerImage,
+    memoryLimitMb: row.memoryLimitMb,
+    cpuLimit: row.cpuLimit,
+    networkMode: (row.networkMode === 'bridge' ? 'bridge' : 'none') as ContainerNetworkMode,
+    allowedMountIds: JSON.parse(row.allowedMountIdsJson || '[]') as string[],
+    targetAgentTag: row.targetAgentTag,
+    currentVersion: row.currentVersion,
+    scriptBody: row.scriptBody,
+    httpUrl: row.httpUrl,
+    httpMethod: row.httpMethod,
+    httpHeaders: JSON.parse(row.httpHeadersJson || '{}') as Record<string, string>,
+    nextRunAt: row.nextRunAt,
+    lastRunAt: row.lastRunAt,
+    lastRunStatus: row.lastRunStatus ? (row.lastRunStatus as RunStatus) : null,
+    avgDurationMs: row.avgDurationMs,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
   };
 }
 
-export function mapRunRow(row: Record<string, unknown>): JobRunRecord {
+export function mapRunRecord(
+  row: JobRunRow & { jobName?: string; jobRuntime?: string }
+): JobRunRecord {
   return {
-    id: String(row.id),
-    jobId: String(row.job_id),
-    jobName: row.job_name ? String(row.job_name) : undefined,
-    jobRuntime: row.job_runtime ? (String(row.job_runtime) as JobRuntime) : undefined,
-    version: Number(row.version),
-    trigger: String(row.trigger) as RunTrigger,
-    status: String(row.status) as RunStatus,
-    dryRun: Boolean(row.dry_run),
-    exitCode: row.exit_code === null || row.exit_code === undefined ? null : Number(row.exit_code),
-    durationMs: row.duration_ms === null || row.duration_ms === undefined ? null : Number(row.duration_ms),
-    worker: String(row.worker),
-    executionMode: (row.execution_mode === 'docker-ephemeral' ||
-    row.execution_mode === 'remote-agent' ||
-    row.execution_mode === 'native-connector'
-      ? row.execution_mode
+    id: row.id,
+    jobId: row.jobId,
+    jobName: row.jobName,
+    jobRuntime: row.jobRuntime ? (row.jobRuntime as JobRuntime) : undefined,
+    version: row.version,
+    trigger: row.trigger as RunTrigger,
+    status: row.status as RunStatus,
+    dryRun: Boolean(row.dryRun),
+    exitCode: row.exitCode,
+    durationMs: row.durationMs,
+    worker: row.worker,
+    executionMode: (row.executionMode === 'docker-ephemeral' ||
+    row.executionMode === 'remote-agent' ||
+    row.executionMode === 'native-connector'
+      ? row.executionMode
       : 'local-sandbox') as ExecutionMode,
-    fallbackReason: row.fallback_reason ? String(row.fallback_reason) : null,
-    agentId: row.agent_id ? String(row.agent_id) : null,
-    pid: row.pid === null || row.pid === undefined ? null : Number(row.pid),
-    attempt: Number(row.attempt),
-    maxAttempts: Number(row.max_attempts),
-    errorMessage: row.error_message ? String(row.error_message) : null,
-    envOverrides: JSON.parse(String(row.env_overrides_json ?? '{}')) as Record<string, string>,
-    workflowRunId: row.workflow_run_id ? String(row.workflow_run_id) : null,
-    correlationId: row.correlation_id ? String(row.correlation_id) : null,
-    callbackUrl: row.callback_url ? String(row.callback_url) : null,
-    traceId: row.trace_id ? String(row.trace_id) : null,
-    spanId: row.span_id ? String(row.span_id) : null,
-    logStorageBackend: row.log_storage_backend === 'garage' ? 'garage' : 'db',
-    logObjectKey: row.log_object_key ? String(row.log_object_key) : null,
-    logCompressedBytes:
-      row.log_compressed_bytes === null || row.log_compressed_bytes === undefined
-        ? null
-        : Number(row.log_compressed_bytes),
-    logLineCount:
-      row.log_line_count === null || row.log_line_count === undefined ? null : Number(row.log_line_count),
-    startedAt: String(row.started_at),
-    finishedAt: row.finished_at ? String(row.finished_at) : null,
+    fallbackReason: row.fallbackReason,
+    agentId: row.agentId,
+    pid: row.pid,
+    attempt: row.attempt,
+    maxAttempts: row.maxAttempts,
+    errorMessage: row.errorMessage,
+    envOverrides: JSON.parse(row.envOverridesJson || '{}') as Record<string, string>,
+    workflowRunId: row.workflowRunId,
+    correlationId: row.correlationId,
+    callbackUrl: row.callbackUrl,
+    traceId: row.traceId,
+    spanId: row.spanId,
+    logStorageBackend: row.logStorageBackend === 'garage' ? 'garage' : 'db',
+    logObjectKey: row.logObjectKey,
+    logCompressedBytes: row.logCompressedBytes,
+    logLineCount: row.logLineCount,
+    startedAt: row.startedAt,
+    finishedAt: row.finishedAt,
   };
 }
+
+// Backwards-compatible aliases for route modules
+export const mapAllowedMountRow = mapAllowedMountRecord;
+export const mapJobRow = mapJobRecord;
+export const mapRunRow = mapRunRecord;

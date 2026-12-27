@@ -1,7 +1,9 @@
 import 'dotenv/config';
-import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import express from 'express';
+import { getServerConfig } from './server/config.js';
+import { logger } from './server/logger.js';
 import { createPlatform } from './server/platform.js';
 
 function resolveBindConfig(): { port: number; host: string } {
@@ -26,16 +28,27 @@ function resolveBindConfig(): { port: number; host: string } {
     }
   }
 
-  const envPort = Number(process.env.PORT);
-  const port = cliPort ?? (Number.isInteger(envPort) && envPort > 0 ? envPort : 3000);
+  const cfg = getServerConfig();
+  const port = cliPort ?? cfg.port;
   const host = cliHost ?? process.env.HOST ?? '0.0.0.0';
   return { port, host };
 }
 
+process.on('uncaughtException', (err) => {
+  logger.fatal({ err }, 'Uncaught exception — terminating process');
+  process.exit(1);
+});
+
+process.on('unhandledRejection', (reason) => {
+  logger.error({ err: reason }, 'Unhandled promise rejection');
+});
+
 async function boot() {
+  const cfg = getServerConfig();
   const { port, host } = resolveBindConfig();
-  const isProd = process.env.NODE_ENV === 'production';
-  const platform = createPlatform({ startScheduler: true });
+  const isProd = cfg.nodeEnv === 'production';
+  // Respect CRONFORGE_ROLE (all/scheduler start scheduler; api replicas do not)
+  const platform = await createPlatform();
   const { app } = platform;
 
   // Serve compiled Zensical bilingual documentation portal (/docs/ EN, /docs/it/ IT) when built
@@ -68,10 +81,14 @@ async function boot() {
         viteServer = vite;
       })
       .catch((err) => {
-        console.error('[CronForge] Vite dev middleware failed to initialize:', err);
+        logger.error({ err }, 'Vite dev middleware failed to initialize');
       });
 
     app.use((req, res, next) => {
+      if (req.path.startsWith('/api/') || req.path === '/metrics') {
+        next();
+        return;
+      }
       vitePromise
         .then((vite) => vite.middlewares(req, res, next))
         .catch(next);
@@ -111,16 +128,32 @@ async function boot() {
   }
 
   const server = app.listen(port, host, () => {
-    console.log(`[CronForge] Control Plane listening on http://${host}:${port} (${isProd ? 'production' : 'development'})`);
+    logger.info(
+      {
+        host,
+        port,
+        env: isProd ? 'production' : 'development',
+        role: platform.role,
+        dbDriver: platform.store.handle.driver,
+      },
+      'CronForge Control Plane listening'
+    );
   });
 
   let shuttingDown = false;
   const graceful = () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    platform.close();
-    Promise.resolve(viteServer?.close())
-      .catch(() => {})
+    logger.info('Graceful shutdown initiated');
+    void platform
+      .close()
+      .catch((err) => {
+        logger.warn({ err }, 'Error closing platform during shutdown');
+      })
+      .then(() => viteServer?.close())
+      .catch((err) => {
+        logger.warn({ err }, 'Error closing Vite dev server during shutdown');
+      })
       .finally(() => {
         server.close(() => process.exit(0));
       });
@@ -130,6 +163,6 @@ async function boot() {
 }
 
 boot().catch((err) => {
-  console.error('[CronForge] Fatal startup error:', err);
+  logger.fatal({ err }, 'Fatal startup error');
   process.exit(1);
 });

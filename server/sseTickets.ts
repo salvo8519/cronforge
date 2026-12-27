@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { sha256Hex } from './crypto.js';
+import type { ControlPlaneDb } from './db.js';
 import type { Permission } from './types.js';
 
 export interface SseTicketPayload {
@@ -10,56 +12,53 @@ export interface SseTicketPayload {
   runId?: string;
 }
 
-interface StoredTicket {
-  payload: SseTicketPayload;
-  expiresAtMs: number;
-}
-
 const DEFAULT_TICKET_TTL_MS = 30_000;
-const MAX_TICKETS = 5_000;
 
 /**
- * Short-lived, single-use SSE handshake ticket store (30s TTL).
- * Eliminates passing long-lived session tokens in EventSource query strings
- * where they could be recorded by reverse-proxy or CDN access logs.
+ * Short-lived, single-use SSE handshake ticket store (30s TTL) backed by PostgreSQL 18 `sse_tickets`.
+ * Works transparently across horizontally scaled multi-replica API pods (no in-memory sticky session needed)
+ * and only stores SHA-256 hashes of tickets at rest.
  */
 export class SseTicketStore {
-  private tickets = new Map<string, StoredTicket>();
+  constructor(private readonly store: ControlPlaneDb) {}
 
-  public issue(payload: SseTicketPayload, ttlMs = DEFAULT_TICKET_TTL_MS): { ticket: string; expiresAt: string } {
-    const now = Date.now();
-    this.sweep(now);
-
-    if (this.tickets.size >= MAX_TICKETS) {
-      const oldestKey = this.tickets.keys().next().value;
-      if (oldestKey) this.tickets.delete(oldestKey);
-    }
-
+  public async issue(
+    payload: SseTicketPayload,
+    ttlMs = DEFAULT_TICKET_TTL_MS
+  ): Promise<{ ticket: string; expiresAt: string }> {
+    const now = new Date();
+    const clampedTtl = Math.max(5_000, Math.min(120_000, ttlMs));
+    const expiresAt = new Date(now.getTime() + clampedTtl);
     const ticket = `cf_sse_${crypto.randomBytes(24).toString('base64url')}`;
-    const expiresAtMs = now + Math.max(5_000, Math.min(120_000, ttlMs));
-    this.tickets.set(ticket, { payload, expiresAtMs });
-    return { ticket, expiresAt: new Date(expiresAtMs).toISOString() };
+
+    await this.store.repos.identity.createSseTicket({
+      ticketHash: sha256Hex(ticket),
+      userId: payload.userId,
+      scope: payload.scope,
+      runId: payload.runId,
+      createdAt: now,
+      expiresAt,
+    });
+
+    return { ticket, expiresAt: expiresAt.toISOString() };
   }
 
-  public consume(ticket: string, expectedScope: 'events' | 'run_logs', runId?: string): SseTicketPayload | null {
-    const entry = this.tickets.get(ticket);
-    if (!entry) return null;
-    // Single-use: always delete immediately on first lookup
-    this.tickets.delete(ticket);
+  public async consume(
+    ticket: string,
+    expectedScope: 'events' | 'run_logs',
+    runId?: string
+  ): Promise<SseTicketPayload | null> {
+    if (!ticket.startsWith('cf_sse_')) return null;
+    const consumed = await this.store.repos.identity.consumeSseTicket(sha256Hex(ticket), expectedScope, runId);
+    if (!consumed) return null;
 
-    if (Date.now() > entry.expiresAtMs) return null;
-    if (entry.payload.scope !== expectedScope) return null;
-    if (expectedScope === 'run_logs' && entry.payload.runId && runId && entry.payload.runId !== runId) {
-      return null;
-    }
-    return entry.payload;
-  }
-
-  private sweep(now: number): void {
-    for (const [k, v] of this.tickets.entries()) {
-      if (now > v.expiresAtMs) {
-        this.tickets.delete(k);
-      }
-    }
+    return {
+      userId: consumed.userId,
+      email: consumed.email,
+      roleId: consumed.roleId,
+      permissions: JSON.parse(consumed.permissionsJson) as Permission[],
+      scope: consumed.scope,
+      runId: consumed.runId ?? undefined,
+    };
   }
 }

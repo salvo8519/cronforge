@@ -9,12 +9,12 @@ import {
   apiKeyCreateSchema,
   createRoleSchema,
   createUserSchema,
+  routeParam,
   secretUpsertSchema,
   updateRoleSchema,
   updateUserSchema,
   validateWithZod,
   webhookCreateSchema,
-  routeParam,
 } from '../validation.js';
 import { WEBHOOK_EVENTS, type WebhookService } from '../webhooks.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
@@ -31,29 +31,26 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
   const { store, kms, webhooks } = deps;
 
   // ==================== SECRETS VAULT (AES-256-GCM) ====================
-  app.get('/api/v1/secrets', h.authenticate, h.requirePermission('secrets:read'), (req, res) => {
-    const rows = store.db
-      .prepare('SELECT id, key_name, scope, job_id, description, kms_key_version, created_by, updated_at FROM secrets_vault ORDER BY key_name ASC')
-      .all() as Array<Record<string, unknown>>;
-
+  app.get('/api/v1/secrets', h.authenticate, h.requirePermission('secrets:read'), async (req, res) => {
+    const rows = await store.repos.security.listSecrets();
     h.sendOk(
       req,
       res,
       rows.map((r) => ({
-        id: String(r.id),
-        keyName: String(r.key_name),
-        scope: String(r.scope),
-        jobId: r.job_id ? String(r.job_id) : null,
-        description: String(r.description ?? ''),
-        kmsKeyVersion: Number(r.kms_key_version),
+        id: r.id,
+        keyName: r.keyName,
+        scope: r.scope,
+        jobId: r.jobId,
+        description: r.description,
+        kmsKeyVersion: r.kmsKeyVersion,
         maskedValue: SECRET_MASK_SENTINEL,
-        createdBy: String(r.created_by),
-        updatedAt: String(r.updated_at),
+        createdBy: r.createdBy,
+        updatedAt: r.updatedAt,
       }))
     );
   });
 
-  app.post('/api/v1/secrets', h.authenticate, h.requirePermission('secrets:write'), (req, res) => {
+  app.post('/api/v1/secrets', h.authenticate, h.requirePermission('secrets:write'), async (req, res) => {
     const parsed = validateWithZod(secretUpsertSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
@@ -64,30 +61,24 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
     const jobId = scope === 'job' && parsed.data.jobId ? parsed.data.jobId : null;
     const description = parsed.data.description ?? '';
 
-    const { ciphertext, keyVersion } = kms.encrypt(value);
-    const now = new Date().toISOString();
-    const existing = store.db
-      .prepare('SELECT id FROM secrets_vault WHERE key_name = ? AND scope = ? AND (job_id IS ? OR job_id = ?)')
-      .get(keyName, scope, jobId, jobId) as { id: string } | undefined;
+    const { ciphertext, keyVersion } = await kms.encrypt(value);
+    const now = new Date();
+    const { id, created } = await store.repos.security.upsertSecret({
+      id: `sec_${crypto.randomBytes(6).toString('hex')}`,
+      keyName,
+      scope,
+      jobId,
+      description,
+      ciphertext,
+      kmsKeyVersion: keyVersion,
+      createdBy: req.actor!.email,
+      updatedAt: now,
+    });
 
-    const id = existing?.id ?? `sec_${crypto.randomBytes(6).toString('hex')}`;
-    if (existing) {
-      store.db
-        .prepare('UPDATE secrets_vault SET ciphertext = ?, kms_key_version = ?, description = ?, updated_at = ? WHERE id = ?')
-        .run(ciphertext, keyVersion, description, now, id);
-    } else {
-      store.db
-        .prepare(
-          `INSERT INTO secrets_vault (id, key_name, scope, job_id, description, ciphertext, kms_key_version, created_by, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(id, keyName, scope, jobId, description, ciphertext, keyVersion, req.actor!.email, now);
-    }
-
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
-      action: existing ? 'SECRET_ROTATED' : 'SECRET_CREATED',
+      action: created ? 'SECRET_CREATED' : 'SECRET_ROTATED',
       resourceType: 'secret',
       resourceId: id,
       details: { keyName, scope, kmsKeyVersion: keyVersion },
@@ -106,67 +97,66 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
         kmsKeyVersion: keyVersion,
         maskedValue: SECRET_MASK_SENTINEL,
         createdBy: req.actor!.email,
-        updatedAt: now,
+        updatedAt: now.toISOString(),
       },
       undefined,
-      existing ? 200 : 201
+      created ? 201 : 200
     );
   });
 
-  app.delete('/api/v1/secrets/:secretId', h.authenticate, h.requirePermission('secrets:write'), (req, res) => {
-    const row = store.db.prepare('SELECT key_name FROM secrets_vault WHERE id = ?').get(routeParam(req, 'secretId')) as
-      | { key_name: string }
-      | undefined;
+  app.delete('/api/v1/secrets/:secretId', h.authenticate, h.requirePermission('secrets:write'), async (req, res) => {
+    const secretId = routeParam(req, 'secretId');
+    const row = await store.repos.security.getSecretById(secretId);
     if (!row) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Secret not found');
       return;
     }
-    store.db.prepare('DELETE FROM secrets_vault WHERE id = ?').run(routeParam(req, 'secretId'));
-    store.appendAudit({
+    await store.repos.security.deleteSecret(secretId);
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'SECRET_DELETED',
       resourceType: 'secret',
-      resourceId: routeParam(req, 'secretId'),
-      details: { keyName: row.key_name },
+      resourceId: secretId,
+      details: { keyName: row.keyName },
       ipAddress: req.ip,
     });
     h.sendOk(req, res, { deleted: true });
   });
 
   // ==================== WEBHOOKS (HMAC-SHA256) ====================
-  app.get('/api/v1/webhooks', h.authenticate, h.requirePermission('webhooks:read'), (req, res) => {
-    const rows = store.db.prepare('SELECT * FROM webhooks ORDER BY created_at DESC').all() as Array<Record<string, unknown>>;
-    const deliveries = store.db
-      .prepare('SELECT * FROM webhook_deliveries ORDER BY created_at DESC LIMIT 40')
-      .all() as Array<Record<string, unknown>>;
+  app.get('/api/v1/webhooks', h.authenticate, h.requirePermission('webhooks:read'), async (req, res) => {
+    const [rows, deliveries] = await Promise.all([
+      store.repos.operations.listWebhooks(),
+      store.repos.operations.listWebhookDeliveries(undefined, 40),
+    ]);
 
     h.sendOk(req, res, {
       availableEvents: WEBHOOK_EVENTS,
       webhooks: rows.map((r) => ({
-        id: String(r.id),
-        name: String(r.name),
-        url: String(r.url),
-        events: JSON.parse(String(r.events_json)) as string[],
+        id: r.id,
+        name: r.name,
+        url: r.url,
+        events: JSON.parse(r.eventsJson) as string[],
         enabled: Boolean(r.enabled),
-        kmsKeyVersion: Number(r.kms_key_version),
+        kmsKeyVersion: r.kmsKeyVersion,
         maskedSecret: SECRET_MASK_SENTINEL,
-        createdAt: String(r.created_at),
-        updatedAt: String(r.updated_at),
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
       })),
       deliveries: deliveries.map((d) => ({
-        id: String(d.id),
-        webhookId: String(d.webhook_id),
-        event: String(d.event),
-        statusCode: d.status_code === null ? null : Number(d.status_code),
+        id: d.id,
+        webhookId: d.webhookId,
+        event: d.event,
+        statusCode: d.statusCode,
         success: Boolean(d.success),
-        responsePreview: String(d.response_preview ?? ''),
-        signatureHeader: String(d.signature_header),
-        durationMs: Number(d.duration_ms),
-        attemptCount: Number(d.attempt_count ?? 1),
-        maxAttempts: Number(d.max_attempts ?? 4),
-        nextRetryAt: d.next_retry_at ? String(d.next_retry_at) : null,
-        createdAt: String(d.created_at),
+        responsePreview: d.responsePreview,
+        signatureHeader: d.signatureHeader,
+        durationMs: d.durationMs,
+        attemptCount: d.attemptCount,
+        maxAttempts: d.maxAttempts,
+        nextRetryAt: d.nextRetryAt,
+        createdAt: d.createdAt,
       })),
     });
   });
@@ -192,17 +182,22 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
     }
 
     const id = `wh_${crypto.randomBytes(6).toString('hex')}`;
-    const now = new Date().toISOString();
-    const { ciphertext, keyVersion } = kms.encrypt(signingSecret);
+    const now = new Date();
+    const { ciphertext, keyVersion } = await kms.encrypt(signingSecret);
 
-    store.db
-      .prepare(
-        `INSERT INTO webhooks (id, name, url, events_json, secret_ciphertext, kms_key_version, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
-      )
-      .run(id, name, url, JSON.stringify(events), ciphertext, keyVersion, now, now);
+    await store.repos.operations.createWebhook({
+      id,
+      name,
+      url,
+      eventsJson: JSON.stringify(events),
+      secretCiphertext: ciphertext,
+      kmsKeyVersion: keyVersion,
+      enabled: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'WEBHOOK_CREATED',
@@ -230,42 +225,41 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
     }
   });
 
-  app.delete('/api/v1/webhooks/:webhookId', h.authenticate, h.requirePermission('webhooks:write'), (req, res) => {
-    store.db.prepare('DELETE FROM webhooks WHERE id = ?').run(routeParam(req, 'webhookId'));
-    store.appendAudit({
+  app.delete('/api/v1/webhooks/:webhookId', h.authenticate, h.requirePermission('webhooks:write'), async (req, res) => {
+    const webhookId = routeParam(req, 'webhookId');
+    await store.repos.operations.deleteWebhook(webhookId);
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'WEBHOOK_DELETED',
       resourceType: 'webhook',
-      resourceId: routeParam(req, 'webhookId'),
+      resourceId: webhookId,
       ipAddress: req.ip,
     });
     h.sendOk(req, res, { deleted: true });
   });
 
   // ==================== API KEYS ====================
-  app.get('/api/v1/api-keys', h.authenticate, h.requirePermission('apikeys:read'), (req, res) => {
-    const rows = store.db
-      .prepare('SELECT id, name, key_prefix, scopes_json, rate_limit_tier, created_by, revoked, last_used_at, created_at FROM api_keys ORDER BY created_at DESC')
-      .all() as Array<Record<string, unknown>>;
+  app.get('/api/v1/api-keys', h.authenticate, h.requirePermission('apikeys:read'), async (req, res) => {
+    const rows = await store.repos.identity.listApiKeys();
     h.sendOk(
       req,
       res,
       rows.map((r) => ({
-        id: String(r.id),
-        name: String(r.name),
-        keyPrefix: String(r.key_prefix),
-        scopes: JSON.parse(String(r.scopes_json)) as string[],
-        rateLimitTier: String(r.rate_limit_tier),
-        createdBy: String(r.created_by),
+        id: r.id,
+        name: r.name,
+        keyPrefix: r.keyPrefix,
+        scopes: JSON.parse(r.scopesJson) as string[],
+        rateLimitTier: r.rateLimitTier,
+        createdBy: r.createdBy,
         revoked: Boolean(r.revoked),
-        lastUsedAt: r.last_used_at ? String(r.last_used_at) : null,
-        createdAt: String(r.created_at),
+        lastUsedAt: r.lastUsedAt,
+        createdAt: r.createdAt,
       }))
     );
   });
 
-  app.post('/api/v1/api-keys', h.authenticate, h.requirePermission('apikeys:write'), (req, res) => {
+  app.post('/api/v1/api-keys', h.authenticate, h.requirePermission('apikeys:write'), async (req, res) => {
     const parsed = validateWithZod(apiKeyCreateSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
@@ -276,16 +270,20 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
     const rawKey = `cf_live_${generateSecureToken(24)}`;
     const prefix = rawKey.slice(0, 16);
     const id = `key_${crypto.randomBytes(6).toString('hex')}`;
-    const now = new Date().toISOString();
+    const now = new Date();
 
-    store.db
-      .prepare(
-        `INSERT INTO api_keys (id, name, key_prefix, key_hash, scopes_json, rate_limit_tier, created_by, revoked, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
-      )
-      .run(id, name, prefix, sha256Hex(rawKey), JSON.stringify(scopes), tier, req.actor!.email, now);
+    await store.repos.identity.createApiKey({
+      id,
+      name,
+      keyPrefix: prefix,
+      keyHash: sha256Hex(rawKey),
+      scopesJson: JSON.stringify(scopes),
+      rateLimitTier: tier,
+      createdBy: req.actor!.email,
+      createdAt: now,
+    });
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'API_KEY_CREATED',
@@ -295,73 +293,68 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
       ipAddress: req.ip,
     });
 
-    h.sendOk(req, res, { id, name, keyPrefix: prefix, rawKeyOnce: rawKey, scopes, rateLimitTier: tier, createdAt: now }, undefined, 201);
+    h.sendOk(
+      req,
+      res,
+      { id, name, keyPrefix: prefix, rawKeyOnce: rawKey, scopes, rateLimitTier: tier, createdAt: now.toISOString() },
+      undefined,
+      201
+    );
   });
 
-  app.post('/api/v1/api-keys/:keyId/revoke', h.authenticate, h.requirePermission('apikeys:write'), (req, res) => {
-    store.db.prepare('UPDATE api_keys SET revoked = 1 WHERE id = ?').run(routeParam(req, 'keyId'));
-    store.appendAudit({
+  app.post('/api/v1/api-keys/:keyId/revoke', h.authenticate, h.requirePermission('apikeys:write'), async (req, res) => {
+    const keyId = routeParam(req, 'keyId');
+    await store.repos.identity.revokeApiKey(keyId);
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'API_KEY_REVOKED',
       resourceType: 'api_key',
-      resourceId: routeParam(req, 'keyId'),
+      resourceId: keyId,
       ipAddress: req.ip,
     });
     h.sendOk(req, res, { revoked: true });
   });
 
   // ==================== USERS & RBAC ====================
-  const listRolesWithCounts = () => {
-    const roles = store.db
-      .prepare(
-        `SELECT r.id, r.name, r.description, r.permissions_json, r.is_system,
-                COUNT(u.id) as user_count
-         FROM roles r
-         LEFT JOIN users u ON u.role_id = r.id
-         GROUP BY r.id
-         ORDER BY r.is_system DESC, r.id ASC`
-      )
-      .all() as Array<Record<string, unknown>>;
-
+  const listRolesWithCounts = async () => {
+    const roles = await store.repos.identity.listRolesWithCounts();
     return roles.map((r) => ({
-      id: String(r.id),
-      name: String(r.name),
-      description: String(r.description),
-      permissions: JSON.parse(String(r.permissions_json)) as Permission[],
-      system: Boolean(r.is_system),
-      userCount: Number(r.user_count ?? 0),
+      id: r.id,
+      name: r.name,
+      description: r.description,
+      permissions: JSON.parse(r.permissionsJson) as Permission[],
+      system: Boolean(r.isSystem),
+      userCount: r.userCount,
     }));
   };
 
-  app.get('/api/v1/users', h.authenticate, h.requirePermission('users:read'), (req, res) => {
-    const users = store.db
-      .prepare('SELECT id, email, full_name, role_id, active, created_at, last_login_at FROM users ORDER BY created_at ASC')
-      .all() as Array<Record<string, unknown>>;
+  app.get('/api/v1/users', h.authenticate, h.requirePermission('users:read'), async (req, res) => {
+    const [users, roles] = await Promise.all([store.repos.identity.listUsers(), listRolesWithCounts()]);
 
     h.sendOk(req, res, {
       users: users.map((u) => ({
-        id: String(u.id),
-        email: String(u.email),
-        fullName: String(u.full_name),
-        roleId: String(u.role_id),
+        id: u.id,
+        email: u.email,
+        fullName: u.fullName,
+        roleId: u.roleId,
         active: Boolean(u.active),
-        createdAt: String(u.created_at),
-        lastLoginAt: u.last_login_at ? String(u.last_login_at) : null,
+        createdAt: u.createdAt,
+        lastLoginAt: u.lastLoginAt,
       })),
-      roles: listRolesWithCounts(),
+      roles,
       allPermissions: ALL_PERMISSIONS,
     });
   });
 
-  app.get('/api/v1/roles', h.authenticate, h.requirePermission('users:read'), (req, res) => {
+  app.get('/api/v1/roles', h.authenticate, h.requirePermission('users:read'), async (req, res) => {
     h.sendOk(req, res, {
-      roles: listRolesWithCounts(),
+      roles: await listRolesWithCounts(),
       allPermissions: ALL_PERMISSIONS,
     });
   });
 
-  app.post('/api/v1/roles', h.authenticate, h.requirePermission('users:write'), (req, res) => {
+  app.post('/api/v1/roles', h.authenticate, h.requirePermission('users:write'), async (req, res) => {
     const parsed = validateWithZod(createRoleSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
@@ -394,15 +387,19 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
     }
 
     try {
-      store.db
-        .prepare('INSERT INTO roles (id, name, description, permissions_json, is_system) VALUES (?, ?, ?, ?, 0)')
-        .run(roleId, parsed.data.name, parsed.data.description, JSON.stringify(dedupedPerms));
+      await store.repos.identity.insertRoleStrict({
+        id: roleId,
+        name: parsed.data.name,
+        description: parsed.data.description,
+        permissionsJson: JSON.stringify(dedupedPerms),
+        isSystem: 0,
+      });
     } catch {
       h.sendErr(req, res, 409, 'ROLE_EXISTS', `A role with ID "${roleId}" already exists`);
       return;
     }
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'ROLE_CREATED',
@@ -428,7 +425,7 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
     );
   });
 
-  app.patch('/api/v1/roles/:roleId', h.authenticate, h.requirePermission('users:write'), (req, res) => {
+  app.patch('/api/v1/roles/:roleId', h.authenticate, h.requirePermission('users:write'), async (req, res) => {
     const parsed = validateWithZod(updateRoleSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
@@ -436,11 +433,7 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
     }
 
     const roleId = routeParam(req, 'roleId');
-    const existing = store.db
-      .prepare('SELECT id, name, description, permissions_json, is_system FROM roles WHERE id = ?')
-      .get(roleId) as
-      | { id: string; name: string; description: string; permissions_json: string; is_system: number }
-      | undefined;
+    const existing = await store.repos.identity.getRoleById(roleId);
 
     if (!existing) {
       h.sendErr(req, res, 404, 'ROLE_NOT_FOUND', `Role "${roleId}" not found`);
@@ -449,7 +442,7 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
 
     const nextName = parsed.data.name ?? existing.name;
     const nextDescription = parsed.data.description ?? existing.description;
-    let nextPerms = JSON.parse(existing.permissions_json) as Permission[];
+    let nextPerms = JSON.parse(existing.permissionsJson) as Permission[];
 
     if (parsed.data.permissions !== undefined) {
       const deduped = Array.from(new Set(parsed.data.permissions)) as Permission[];
@@ -480,11 +473,13 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
       nextPerms = deduped;
     }
 
-    store.db
-      .prepare('UPDATE roles SET name = ?, description = ?, permissions_json = ? WHERE id = ?')
-      .run(nextName, nextDescription, JSON.stringify(nextPerms), roleId);
+    await store.repos.identity.updateRole(roleId, {
+      name: nextName,
+      description: nextDescription,
+      permissionsJson: JSON.stringify(nextPerms),
+    });
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'ROLE_UPDATED',
@@ -494,38 +489,32 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
       ipAddress: req.ip,
     });
 
-    const countRow = store.db
-      .prepare('SELECT COUNT(*) as c FROM users WHERE role_id = ?')
-      .get(roleId) as { c: number };
+    const userCount = await store.repos.identity.countUsersByRole(roleId);
 
     h.sendOk(req, res, {
       id: roleId,
       name: nextName,
       description: nextDescription,
       permissions: nextPerms,
-      system: Boolean(existing.is_system),
-      userCount: Number(countRow?.c ?? 0),
+      system: Boolean(existing.isSystem),
+      userCount,
     });
   });
 
-  app.delete('/api/v1/roles/:roleId', h.authenticate, h.requirePermission('users:write'), (req, res) => {
+  app.delete('/api/v1/roles/:roleId', h.authenticate, h.requirePermission('users:write'), async (req, res) => {
     const roleId = routeParam(req, 'roleId');
-    const existing = store.db
-      .prepare('SELECT id, name, is_system FROM roles WHERE id = ?')
-      .get(roleId) as { id: string; name: string; is_system: number } | undefined;
+    const existing = await store.repos.identity.getRoleById(roleId);
 
     if (!existing) {
       h.sendErr(req, res, 404, 'ROLE_NOT_FOUND', `Role "${roleId}" not found`);
       return;
     }
-    if (existing.is_system) {
+    if (existing.isSystem) {
       h.sendErr(req, res, 400, 'SYSTEM_ROLE_PROTECTED', 'Built-in system roles cannot be deleted.');
       return;
     }
 
-    const assignedCount = (
-      store.db.prepare('SELECT COUNT(*) as c FROM users WHERE role_id = ?').get(roleId) as { c: number }
-    ).c;
+    const assignedCount = await store.repos.identity.countUsersByRole(roleId);
     if (assignedCount > 0) {
       h.sendErr(
         req,
@@ -537,9 +526,9 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
       return;
     }
 
-    store.db.prepare('DELETE FROM roles WHERE id = ?').run(roleId);
+    await store.repos.identity.deleteRole(roleId);
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'ROLE_DELETED',
@@ -552,7 +541,7 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
     h.sendOk(req, res, { deleted: true, id: roleId });
   });
 
-  app.post('/api/v1/users', h.authenticate, h.requirePermission('users:write'), (req, res) => {
+  app.post('/api/v1/users', h.authenticate, h.requirePermission('users:write'), async (req, res) => {
     const parsed = validateWithZod(createUserSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
@@ -561,24 +550,30 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
 
     const email = parsed.data.email.toLowerCase();
     const { fullName, roleId, password } = parsed.data;
-    const roleExists = store.db.prepare('SELECT 1 FROM roles WHERE id = ?').get(roleId);
+    const roleExists = await store.repos.identity.getRoleById(roleId);
     if (!roleExists) {
       h.sendErr(req, res, 400, 'INVALID_ROLE', `Role ${roleId} does not exist`);
       return;
     }
 
     const id = `usr_${crypto.randomBytes(6).toString('hex')}`;
-    const now = new Date().toISOString();
+    const now = new Date();
     try {
-      store.db
-        .prepare('INSERT INTO users (id, email, full_name, password_hash, role_id, active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)')
-        .run(id, email, fullName, hashPassword(password), roleId, now);
+      await store.repos.identity.insertUserStrict({
+        id,
+        email,
+        fullName,
+        passwordHash: hashPassword(password),
+        roleId,
+        active: 1,
+        createdAt: now,
+      });
     } catch {
       h.sendErr(req, res, 409, 'EMAIL_EXISTS', 'A user with this email already exists');
       return;
     }
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'USER_CREATED',
@@ -588,35 +583,40 @@ export function registerSecretsWebhooksKeysAndUsersRoutes(
       ipAddress: req.ip,
     });
 
-    h.sendOk(req, res, { id, email, fullName, roleId, active: true, createdAt: now }, undefined, 201);
+    h.sendOk(req, res, { id, email, fullName, roleId, active: true, createdAt: now.toISOString() }, undefined, 201);
   });
 
-  app.patch('/api/v1/users/:userId', h.authenticate, h.requirePermission('users:write'), (req, res) => {
+  app.patch('/api/v1/users/:userId', h.authenticate, h.requirePermission('users:write'), async (req, res) => {
     const parsed = validateWithZod(updateUserSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
 
+    const userId = routeParam(req, 'userId');
     const { roleId, active } = parsed.data;
+    const patch: Partial<{ roleId: string; active: number }> = {};
     if (roleId) {
-      const roleExists = store.db.prepare('SELECT 1 FROM roles WHERE id = ?').get(roleId);
+      const roleExists = await store.repos.identity.getRoleById(roleId);
       if (!roleExists) {
         h.sendErr(req, res, 400, 'INVALID_ROLE', `Role ${roleId} does not exist`);
         return;
       }
-      store.db.prepare('UPDATE users SET role_id = ? WHERE id = ?').run(roleId, routeParam(req, 'userId'));
+      patch.roleId = roleId;
     }
     if (active !== undefined) {
-      store.db.prepare('UPDATE users SET active = ? WHERE id = ?').run(active ? 1 : 0, routeParam(req, 'userId'));
+      patch.active = active ? 1 : 0;
+    }
+    if (Object.keys(patch).length > 0) {
+      await store.repos.identity.updateUser(userId, patch);
     }
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'USER_UPDATED',
       resourceType: 'user',
-      resourceId: routeParam(req, 'userId'),
+      resourceId: userId,
       details: { roleId, active },
       ipAddress: req.ip,
     });

@@ -7,7 +7,6 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { ClusterLeaderCoordinator } from '../server/clusterLeader.js';
 import { verifyEd25519SignatureOffline } from '../server/ed25519.js';
-import { convertPlaceholdersToPg } from '../server/pgAdapter.js';
 import { createPlatform, type PlatformContext } from '../server/platform.js';
 
 let platform: PlatformContext;
@@ -54,9 +53,8 @@ async function waitForRunTerminal(runId: string, timeoutMs = 10_000) {
 describe('CronForge v2 Enterprise Architecture, Security, Load & Chaos Suite', () => {
   before(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronforge-v2-test-'));
-    const dbPath = path.join(tmpDir, 'cronforge-v2.db');
-    platform = createPlatform({
-      dbPath,
+    platform = await createPlatform({
+      memory: true,
       masterKey: crypto.randomBytes(32).toString('hex'),
       startScheduler: false,
     });
@@ -80,25 +78,33 @@ describe('CronForge v2 Enterprise Architecture, Security, Load & Chaos Suite', (
 
   after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    platform.close();
+    await platform.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('1. Migration Engine: versioned schema, SHA-256 tamper detection, controlled rollback & re-apply, Postgres plan', async () => {
+  it('1. Migration Engine: PostgreSQL 18 versioned schema, SHA-256 tamper detection, forward-only guard & idempotent apply', async () => {
     const statusRes = await api<{
-      status: { currentVersion: number; latestVersion: number; integrityOk: boolean; applied: Array<{ version: number; checksumSha256: string }> };
-      repository: { dialect: string; connected: boolean; schemaVersion: number; integrityOk: boolean };
+      status: {
+        activeDialect: string;
+        currentVersion: number;
+        latestVersion: number;
+        integrityOk: boolean;
+        applied: Array<{ version: number; checksumSha256: string }>;
+      };
+      repository: { ok: boolean; driver: string; serverVersion: string; appliedMigrations: number };
       registeredModels: string[];
       postgresPlan: Array<{ version: number; name: string; statementCount: number }>;
     }>('/api/v1/security/migrations', { token: adminToken });
 
     assert.equal(statusRes.status, 200);
-    assert.equal(statusRes.body.data.status.currentVersion, 6);
-    assert.equal(statusRes.body.data.status.latestVersion, 6);
+    assert.equal(statusRes.body.data.status.activeDialect, 'postgres');
+    assert.equal(statusRes.body.data.status.currentVersion, 1);
+    assert.equal(statusRes.body.data.status.latestVersion, 1);
     assert.equal(statusRes.body.data.status.integrityOk, true);
-    assert.equal(statusRes.body.data.repository.connected, true);
+    assert.equal(statusRes.body.data.repository.ok, true);
+    assert.ok(statusRes.body.data.repository.serverVersion.startsWith('18.'));
     assert.ok(statusRes.body.data.registeredModels.length >= 36);
-    assert.equal(statusRes.body.data.postgresPlan.length, 6);
+    assert.equal(statusRes.body.data.postgresPlan.length, 2);
 
     // Verify integrity + persisted Zod settings check
     const verifyOk = await api<{ valid: boolean; schemaIntegrity: { valid: boolean } }>('/api/v1/security/migrations/verify', {
@@ -108,29 +114,28 @@ describe('CronForge v2 Enterprise Architecture, Security, Load & Chaos Suite', (
     assert.equal(verifyOk.status, 200);
     assert.equal(verifyOk.body.data.valid, true);
 
-    // Simulate SHA-256 tamper in schema_migrations and verify drift detection
-    const origRow = platform.store.db
-      .prepare('SELECT checksum_sha256 FROM schema_migrations WHERE version = 6')
-      .get() as { checksum_sha256: string };
-    platform.store.db
-      .prepare("UPDATE schema_migrations SET checksum_sha256 = '0000tampered' WHERE version = 6")
-      .run();
+    // Simulate SHA-256 tamper in schema_migrations via owner handle and verify drift detection
+    const origRes = await platform.store.handle.executeRaw(
+      'SELECT checksum_sha256 FROM schema_migrations WHERE version = 1'
+    );
+    const origChecksum = String(origRes.rows[0].checksum_sha256);
+    await platform.store.handle.executeRaw(
+      "UPDATE schema_migrations SET checksum_sha256 = '0000tampered' WHERE version = 1"
+    );
 
     const verifyDrift = await api<{
       valid: boolean;
-      schemaIntegrity: { valid: boolean; driftedVersions: Array<{ version: number; name: string }> };
-    }>(
-      '/api/v1/security/migrations/verify',
-      { method: 'POST', token: adminToken }
-    );
+      schemaIntegrity: { valid: boolean; mismatches: Array<{ version: number; name: string }> };
+    }>('/api/v1/security/migrations/verify', { method: 'POST', token: adminToken });
     assert.equal(verifyDrift.body.data.valid, false);
     assert.equal(verifyDrift.body.data.schemaIntegrity.valid, false);
-    assert.ok(verifyDrift.body.data.schemaIntegrity.driftedVersions.length >= 1);
+    assert.ok(verifyDrift.body.data.schemaIntegrity.mismatches.length >= 1);
 
     // Restore original checksum
-    platform.store.db
-      .prepare('UPDATE schema_migrations SET checksum_sha256 = ? WHERE version = 6')
-      .run(origRow.checksum_sha256);
+    await platform.store.handle.executeRaw(
+      'UPDATE schema_migrations SET checksum_sha256 = $1 WHERE version = 1',
+      [origChecksum]
+    );
 
     // Rollback without confirm: true must fail Zod validation
     const badRollback = await api('/api/v1/security/migrations/rollback', {
@@ -140,29 +145,23 @@ describe('CronForge v2 Enterprise Architecture, Security, Load & Chaos Suite', (
     });
     assert.equal(badRollback.status, 400);
 
-    // Controlled rollback v6 -> v5, then re-apply v5 -> v6
-    const rb = await api<{ rolledBackVersion: number; status: { currentVersion: number; pendingCount: number } }>(
-      '/api/v1/security/migrations/rollback',
-      { method: 'POST', token: adminToken, body: { confirm: true } }
-    );
-    assert.equal(rb.status, 200);
-    assert.equal(rb.body.data.rolledBackVersion, 6);
-    assert.equal(rb.body.data.status.currentVersion, 5);
-    assert.equal(rb.body.data.status.pendingCount, 1);
+    // Forward-only PG 18 Drizzle migrations explicitly reject destructive rollback
+    const rb = await api('/api/v1/security/migrations/rollback', {
+      method: 'POST',
+      token: adminToken,
+      body: { confirm: true },
+    });
+    assert.equal(rb.status, 400);
+    assert.equal(rb.body.error?.code, 'MIGRATION_ROLLBACK_UNSUPPORTED');
 
+    // Idempotent apply reports zero newly applied versions
     const reapply = await api<{ appliedVersions: number[]; status: { currentVersion: number } }>(
       '/api/v1/security/migrations/apply',
       { method: 'POST', token: adminToken }
     );
     assert.equal(reapply.status, 200);
-    assert.equal(reapply.body.data.appliedVersions.length, 1);
-    assert.equal(reapply.body.data.status.currentVersion, 6);
-
-    // Verify Postgres placeholder translation (? -> $1, $2, ...)
-    const translated = convertPlaceholdersToPg(
-      "SELECT * FROM jobs WHERE status = ? AND name != '?' AND timeout_seconds > ?"
-    );
-    assert.equal(translated, "SELECT * FROM jobs WHERE status = $1 AND name != '?' AND timeout_seconds > $2");
+    assert.equal(reapply.body.data.appliedVersions.length, 0);
+    assert.equal(reapply.body.data.status.currentVersion, 1);
   });
 
   it('2. Comprehensive Zod Data Model validation across API endpoints', async () => {
@@ -271,9 +270,11 @@ describe('CronForge v2 Enterprise Architecture, Security, Load & Chaos Suite', (
     let childRunId: string | null = null;
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline) {
-      const runs = platform.store.db
-        .prepare('SELECT id, status FROM job_runs WHERE workflow_run_id = ? AND job_id = ?')
-        .all(workflowRunId, childId) as Array<{ id: string; status: string }>;
+      const runsRes = await platform.store.handle.executeRaw(
+        'SELECT id, status FROM job_runs WHERE workflow_run_id = $1 AND job_id = $2',
+        [workflowRunId, childId]
+      );
+      const runs = runsRes.rows as Array<{ id: string; status: string }>;
       if (runs.length > 0 && runs[0].status !== 'RUNNING' && runs[0].status !== 'QUEUED') {
         childRunId = runs[0].id;
         assert.equal(runs[0].status, 'SUCCESS');
@@ -546,7 +547,10 @@ describe('CronForge v2 Enterprise Architecture, Security, Load & Chaos Suite', (
 
     // Simulate node-alpha crash (lease expired in DB)
     const pastIso = new Date(Date.now() - 60_000).toISOString();
-    platform.store.db.prepare('UPDATE cluster_leases SET expires_at = ? WHERE lease_name = ?').run(pastIso, leaseName);
+    await platform.store.handle.executeRaw(
+      'UPDATE cluster_leases SET expires_at = $1::timestamptz WHERE lease_name = $2',
+      [pastIso, leaseName]
+    );
 
     const resB = await nodeB.tryAcquireOrRenew();
     assert.equal(resB.isLeader, true, 'Standby node must take over immediately after lease expiry');
@@ -596,7 +600,10 @@ describe('CronForge v2 Enterprise Architecture, Security, Load & Chaos Suite', (
 
     // Simulate sudden host crash: backdate last_heartbeat_at by 5 minutes
     const deadTs = new Date(Date.now() - 5 * 60_000).toISOString();
-    platform.store.db.prepare('UPDATE remote_agents SET last_heartbeat_at = ? WHERE id = ?').run(deadTs, enrolled.body.data.agent.id);
+    await platform.store.handle.executeRaw(
+      'UPDATE remote_agents SET last_heartbeat_at = $1::timestamptz WHERE id = $2',
+      [deadTs, enrolled.body.data.agent.id]
+    );
 
     const reap = await api<{ reaped: number }>('/api/v1/security/sre/reap-leases', {
       method: 'POST',

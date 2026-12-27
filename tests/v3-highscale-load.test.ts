@@ -68,9 +68,8 @@ function percentile(sorted: number[], p: number): number {
 describe('CronForge v3 High-Scale Enterprise Load, Garage S3, Merkle & Pagination Suite', () => {
   before(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronforge-v3-load-'));
-    const dbPath = path.join(tmpDir, 'cronforge-v3.db');
-    platform = createPlatform({
-      dbPath,
+    platform = await createPlatform({
+      memory: true,
       masterKey: crypto.randomBytes(32).toString('hex'),
       startScheduler: false,
       role: 'all',
@@ -95,7 +94,7 @@ describe('CronForge v3 High-Scale Enterprise Load, Garage S3, Merkle & Paginatio
 
   after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    platform.close();
+    await platform.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -425,12 +424,13 @@ describe('CronForge v3 High-Scale Enterprise Load, Garage S3, Merkle & Paginatio
     assert.equal(verifyOk.body.data.merkle.merkleValid, true);
     assert.ok(verifyOk.body.data.merkle.totalMerkleBatches >= 1);
 
-    // Tamper with one sealed audit record
+    // Tamper with one sealed audit record via owner handle (cf_app blocks UPDATE on audit_logs)
     const targetId = sealRes.body.data.sealedBatch!.firstAuditId;
-    const orig = platform.store.db
-      .prepare('SELECT id, action FROM audit_logs WHERE id = ?')
-      .get(targetId) as { id: number; action: string };
-    platform.store.db.prepare("UPDATE audit_logs SET action = 'TAMPERED_ACTION' WHERE id = ?").run(orig.id);
+    const origRes = await platform.store.handle.executeRaw('SELECT id, action FROM audit_logs WHERE id = $1', [
+      targetId,
+    ]);
+    const orig = { id: Number(origRes.rows[0].id), action: String(origRes.rows[0].action) };
+    await platform.store.handle.executeRaw("UPDATE audit_logs SET action = 'TAMPERED_ACTION' WHERE id = $1", [orig.id]);
 
     try {
       const verifyBroken = await api<{
@@ -444,7 +444,7 @@ describe('CronForge v3 High-Scale Enterprise Load, Garage S3, Merkle & Paginatio
       assert.equal(verifyBroken.body.data.merkle.brokenAuditId, orig.id);
     } finally {
       // Restore original audit action
-      platform.store.db.prepare('UPDATE audit_logs SET action = ? WHERE id = ?').run(orig.action, orig.id);
+      await platform.store.handle.executeRaw('UPDATE audit_logs SET action = $1 WHERE id = $2', [orig.action, orig.id]);
     }
 
     const verifyRestored = await api<{ valid: boolean; merkle: { ok: boolean; merkleValid: boolean } }>('/api/v1/audit/verify', {
@@ -506,7 +506,7 @@ describe('CronForge v3 High-Scale Enterprise Load, Garage S3, Merkle & Paginatio
 
     // Windowed scheduler claim must strictly cap returned jobs
     const futureIso = new Date(Date.now() + 86_400_000 * 365).toISOString();
-    const claimed = await platform.store.repository.claimDueJobsWindow(futureIso, 5);
+    const claimed = await platform.store.repos.jobs.claimDueJobsWindow(futureIso, 5);
     assert.ok(claimed.length <= 5 && claimed.length > 0, `Expected 1..5 claimed due jobs, got ${claimed.length}`);
   });
 
@@ -519,10 +519,10 @@ describe('CronForge v3 High-Scale Enterprise Load, Garage S3, Merkle & Paginatio
 
     // Distributed rate-limit bucket check
     const bucketKey = `load-test-rl-${Date.now()}`;
-    const c1 = await platform.store.repository.incrementRateLimitBucket(bucketKey, 60_000, 3);
-    const c2 = await platform.store.repository.incrementRateLimitBucket(bucketKey, 60_000, 3);
-    const c3 = await platform.store.repository.incrementRateLimitBucket(bucketKey, 60_000, 3);
-    const c4 = await platform.store.repository.incrementRateLimitBucket(bucketKey, 60_000, 3);
+    const c1 = await platform.store.repos.operations.consumeRateLimit(bucketKey, 3, 60_000);
+    const c2 = await platform.store.repos.operations.consumeRateLimit(bucketKey, 3, 60_000);
+    const c3 = await platform.store.repos.operations.consumeRateLimit(bucketKey, 3, 60_000);
+    const c4 = await platform.store.repos.operations.consumeRateLimit(bucketKey, 3, 60_000);
     assert.equal(c1.allowed, true);
     assert.equal(c2.allowed, true);
     assert.equal(c3.allowed, true);
@@ -530,9 +530,8 @@ describe('CronForge v3 High-Scale Enterprise Load, Garage S3, Merkle & Paginatio
     assert.equal(c4.remaining, 0);
 
     // Boot a dedicated stateless API-only role control plane
-    const apiRoleDb = path.join(tmpDir, 'api-role.db');
-    const apiOnlyPlatform = createPlatform({
-      dbPath: apiRoleDb,
+    const apiOnlyPlatform = await createPlatform({
+      memory: true,
       masterKey: crypto.randomBytes(32).toString('hex'),
       role: 'api',
     });
@@ -551,7 +550,7 @@ describe('CronForge v3 High-Scale Enterprise Load, Garage S3, Merkle & Paginatio
       assert.equal(healthBody.data.schedulerEnabled, false);
     } finally {
       await new Promise<void>((resolve) => apiSrv.close(() => resolve()));
-      apiOnlyPlatform.close();
+      await apiOnlyPlatform.close();
     }
   });
 });

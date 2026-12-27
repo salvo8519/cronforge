@@ -13,7 +13,7 @@ CronForge include un **Explorer Scalar OpenAPI 3.1 bilingue (`EN` / `IT`)** con 
 
 | Scenario di Verifica | Endpoint | Cosa Restituisce |
 |---|---|---|
-| **1. Stato Sistema (Senza Auth)** | `GET /api/v1/health` | Verifica salute del Control Plane, dialetto SQLite/PostgreSQL, backend Rust/Node, stato leader HA e uptime. |
+| **1. Stato Sistema (Senza Auth)** | `GET /api/v1/health` | Verifica salute del Control Plane, dialetto PostgreSQL 18 (PGlite / HA), backend Rust/Node, stato leader HA e uptime. |
 | **2. Autenticazione Rapida Demo** | `POST /api/v1/auth/demo-login` | Invia `{ "role": "platform_admin" }` per ottenere un `sessionToken` live da inserire in Scalar sotto `BearerApiKey`. |
 | **3. KPI Operativi Globali** | `GET /api/v1/dashboard/summary` | Job attivi, numero esecuzioni e percentuale di successo ultime 24h, run in corso, errori aperti in DLQ e prossime schedulazioni. |
 | **4. Se, Quando e Come i Job Sono Stati Eseguiti** | `GET /api/v1/runs` | Storico paginato delle esecuzioni con `status`, `startedAt`, `finishedAt`, `durationMs`, `exitCode`, `triggerType`, `attempt`, `jobRuntime` e `agentId` remoto. |

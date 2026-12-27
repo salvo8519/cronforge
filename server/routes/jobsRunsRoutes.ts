@@ -23,9 +23,9 @@ import {
   jobRollbackSchema,
   jobRunTriggerSchema,
   jobUpdateSchema,
+  routeParam,
   schedulerStateSchema,
   validateWithZod,
-  routeParam,
 } from '../validation.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
 
@@ -52,66 +52,39 @@ export function registerJobsRunsAndDlqRoutes(
   const { store, executor, garage, logBatcher } = deps;
 
   // ==================== DASHBOARD & LIVE EVENTS ====================
-  app.get('/api/v1/dashboard/summary', h.authenticate, h.requirePermission('jobs:read'), (req, res) => {
-    const activeJobs = (
-      store.db.prepare(`SELECT COUNT(*) as c FROM jobs WHERE status IN ('ACTIVE', 'RUNNING')`).get() as { c: number }
-    ).c;
-    const totalJobs = (store.db.prepare('SELECT COUNT(*) as c FROM jobs').get() as { c: number }).c;
-    const runningNow = (store.db.prepare(`SELECT COUNT(*) as c FROM job_runs WHERE status = 'RUNNING'`).get() as { c: number }).c;
-    const openDlq = (store.db.prepare('SELECT COUNT(*) as c FROM job_dlq WHERE replayed = 0').get() as { c: number }).c;
+  app.get('/api/v1/dashboard/summary', h.authenticate, h.requirePermission('jobs:read'), async (req, res) => {
+    const [summary, schedulerCfg] = await Promise.all([
+      store.repos.jobs.getDashboardSummary(),
+      store.getSetting<{ enabled: boolean; pollIntervalSec: number }>('scheduler', {
+        enabled: true,
+        pollIntervalSec: 10,
+      }),
+    ]);
 
-    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const runs24h = store.db
-      .prepare('SELECT status, duration_ms, started_at FROM job_runs WHERE started_at >= ? ORDER BY started_at DESC')
-      .all(since24h) as Array<{ status: string; duration_ms: number | null; started_at: string }>;
-
-    const completed24h = runs24h.filter((r) => r.status !== 'RUNNING' && r.status !== 'QUEUED');
-    const succeeded24h = completed24h.filter((r) => r.status === 'SUCCESS').length;
-    const successRate24h = completed24h.length > 0 ? Number(((succeeded24h / completed24h.length) * 100).toFixed(1)) : 100;
-
-    const recentRuns = store.db
-      .prepare(
-        `SELECT r.*, j.name as job_name, j.runtime as job_runtime
-         FROM job_runs r JOIN jobs j ON j.id = r.job_id
-         ORDER BY r.started_at DESC LIMIT 12`
-      )
-      .all() as Array<Record<string, unknown>>;
-
-    const upcomingJobs = store.db
-      .prepare(
-        `SELECT * FROM jobs
-         WHERE status != 'PAUSED' AND next_run_at IS NOT NULL
-         ORDER BY next_run_at ASC LIMIT 8`
-      )
-      .all() as Array<Record<string, unknown>>;
-
-    const liveRuns = store.db
-      .prepare(
-        `SELECT r.*, j.name as job_name, j.runtime as job_runtime
-         FROM job_runs r JOIN jobs j ON j.id = r.job_id
-         WHERE r.status IN ('RUNNING', 'QUEUED')
-         ORDER BY r.started_at DESC`
-      )
-      .all() as Array<Record<string, unknown>>;
-
-    const schedulerCfg = store.getSetting<{ enabled: boolean; pollIntervalSec: number }>('scheduler', {
-      enabled: true,
-      pollIntervalSec: 10,
-    });
+    const activeJobs = summary.jobRows
+      .filter((r) => r.status === 'ACTIVE' || r.status === 'RUNNING')
+      .reduce((acc, r) => acc + r.count, 0);
+    const totalJobs = summary.jobRows.reduce((acc, r) => acc + r.count, 0);
+    const totalRuns24h = summary.run24hRows.reduce((acc, r) => acc + r.count, 0);
+    const completed24h = summary.run24hRows
+      .filter((r) => r.status !== 'RUNNING' && r.status !== 'QUEUED')
+      .reduce((acc, r) => acc + r.count, 0);
+    const succeeded24h = summary.run24hRows.find((r) => r.status === 'SUCCESS')?.count ?? 0;
+    const successRate24h = completed24h > 0 ? Number(((succeeded24h / completed24h) * 100).toFixed(1)) : 100;
 
     h.sendOk(req, res, {
       kpis: {
         activeJobs,
         totalJobs,
         successRate24h,
-        totalRuns24h: runs24h.length,
-        runningNow,
-        openFailures: openDlq,
+        totalRuns24h,
+        runningNow: summary.runningNow,
+        openFailures: summary.dlqOpen,
       },
       schedulerEnabled: schedulerCfg.enabled,
-      recentRuns: recentRuns.map(mapRunRow),
-      upcomingJobs: upcomingJobs.map(mapJobRow),
-      liveRuns: liveRuns.map(mapRunRow),
+      recentRuns: summary.recentRuns.map(mapRunRow),
+      upcomingJobs: summary.upcomingJobs.map(mapJobRow),
+      liveRuns: summary.liveRuns.map(mapRunRow),
     });
   });
 
@@ -144,26 +117,27 @@ export function registerJobsRunsAndDlqRoutes(
       const requestedSize = req.query.pageSize ?? req.query.limit;
       const pageSize = requestedSize ? Math.min(200, Math.max(1, Number(requestedSize) || 50)) : 200;
 
-      const paged = await store.repository.queryJobsPaginated({
+      const paged = await store.repos.jobs.listJobsPaginated({
         search: q || undefined,
         status: status && status !== 'ALL' ? status : undefined,
         runtime: runtime && runtime !== 'ALL' ? runtime : undefined,
-        page,
-        pageSize,
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
       });
+      const totalPages = Math.max(1, Math.ceil(paged.total / pageSize));
       const jobs = paged.items.map(mapJobRow);
       h.sendOk(req, res, jobs, {
-        page: paged.page,
-        pageSize: paged.pageSize,
+        page,
+        pageSize,
         total: paged.total,
-        totalPages: paged.totalPages,
+        totalPages,
       });
     } catch (err) {
       h.sendErr(req, res, 500, 'JOBS_QUERY_FAILED', err instanceof Error ? err.message : 'Failed to query jobs');
     }
   });
 
-  app.post('/api/v1/jobs', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
+  app.post('/api/v1/jobs', h.authenticate, h.requirePermission('jobs:write'), async (req, res) => {
     const parsed = validateWithZod(jobCreateSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
@@ -209,7 +183,7 @@ export function registerJobsRunsAndDlqRoutes(
     const cpuLimit = body.cpuLimit;
     const networkMode: ContainerNetworkMode = body.networkMode;
     const rawMountIds = body.allowedMountIds ?? [];
-    const allowedMountIds = executor.resolveAllowedMounts(rawMountIds).map((m) => m.id);
+    const allowedMountIds = (await executor.resolveAllowedMounts(rawMountIds)).map((m) => m.id);
     const targetAgentTag =
       body.targetAgentTag && body.targetAgentTag.trim()
         ? body.targetAgentTag.trim().toLowerCase().slice(0, 64)
@@ -217,90 +191,71 @@ export function registerJobsRunsAndDlqRoutes(
 
     const id = crypto.randomUUID();
     const baseSlug = slugify(body.slug || name);
-    const slugExists = store.db.prepare('SELECT 1 FROM jobs WHERE slug = ?').get(baseSlug);
+    const slugExists = await store.repos.jobs.getJobBySlug(baseSlug);
     const slug = slugExists ? `${baseSlug}-${crypto.randomBytes(2).toString('hex')}` : baseSlug;
-    const now = new Date().toISOString();
+    const now = new Date();
     const status = body.status === 'PAUSED' ? 'PAUSED' : 'ACTIVE';
     const misfirePolicy = body.misfirePolicy;
     const misfireGraceSec = body.misfireGraceSec;
     const holidayCalendar = body.holidayCalendar;
     const blackoutWindows = body.blackoutWindows ?? [];
-    const nextRunAt =
+    const nextRunIso =
       status === 'ACTIVE'
-        ? (getNextCronRuns(cronExpression, 1, timezone, new Date(), { holidayCalendar, blackoutWindows })[0] ?? null)
+        ? (getNextCronRuns(cronExpression, 1, timezone, now, { holidayCalendar, blackoutWindows })[0] ?? null)
         : null;
     const tags = body.tags ?? [];
     const secretKeys = body.secretKeys ?? [];
-    const timeoutSeconds = body.timeoutSeconds;
-    const maxRetries = body.maxRetries;
-    const retryBackoffSec = body.retryBackoffSec;
-    const concurrencyPolicy = body.concurrencyPolicy;
-    const expectedExitCode = body.expectedExitCode;
 
-    store.db
-      .prepare(
-        `INSERT INTO jobs (
-          id, name, slug, description, tags_json, runtime, status, cron_expression, timezone, working_dir,
-          timeout_seconds, max_retries, retry_backoff_sec, concurrency_policy, misfire_policy, misfire_grace_sec,
-          holiday_calendar, blackout_windows_json, expected_exit_code,
-          secret_keys_json, isolation_mode, container_image, memory_limit_mb, cpu_limit, network_mode,
-          allowed_mount_ids_json, target_agent_tag, current_version, script_body, http_url, http_method, http_headers_json,
-          next_run_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        name,
-        slug,
-        String(body.description ?? ''),
-        JSON.stringify(tags),
-        runtime,
-        status,
-        cronExpression,
-        timezone,
-        body.workingDir ? String(body.workingDir) : null,
-        timeoutSeconds,
-        maxRetries,
-        retryBackoffSec,
-        concurrencyPolicy,
-        misfirePolicy,
-        misfireGraceSec,
-        holidayCalendar,
-        JSON.stringify(blackoutWindows),
-        expectedExitCode,
-        JSON.stringify(secretKeys),
-        isolationMode,
-        containerImage,
-        memoryLimitMb,
-        cpuLimit,
-        networkMode,
-        JSON.stringify(allowedMountIds),
-        targetAgentTag,
-        scriptBody,
-        body.httpUrl ? String(body.httpUrl) : null,
-        body.httpMethod ? String(body.httpMethod) : null,
-        JSON.stringify(body.httpHeaders ?? {}),
-        nextRunAt,
-        now,
-        now
-      );
+    await store.repos.jobs.createJob({
+      id,
+      name,
+      slug,
+      description: String(body.description ?? ''),
+      tagsJson: JSON.stringify(tags),
+      runtime,
+      status,
+      cronExpression,
+      timezone,
+      workingDir: body.workingDir ? String(body.workingDir) : null,
+      timeoutSeconds: body.timeoutSeconds,
+      maxRetries: body.maxRetries,
+      retryBackoffSec: body.retryBackoffSec,
+      concurrencyPolicy: body.concurrencyPolicy,
+      misfirePolicy,
+      misfireGraceSec,
+      holidayCalendar,
+      blackoutWindowsJson: JSON.stringify(blackoutWindows),
+      expectedExitCode: body.expectedExitCode,
+      secretKeysJson: JSON.stringify(secretKeys),
+      isolationMode,
+      containerImage,
+      memoryLimitMb,
+      cpuLimit,
+      networkMode,
+      allowedMountIdsJson: JSON.stringify(allowedMountIds),
+      targetAgentTag,
+      currentVersion: 1,
+      scriptBody,
+      httpUrl: body.httpUrl ? String(body.httpUrl) : null,
+      httpMethod: body.httpMethod ? String(body.httpMethod) : null,
+      httpHeadersJson: JSON.stringify(body.httpHeaders ?? {}),
+      nextRunAt: nextRunIso ? new Date(nextRunIso) : null,
+      createdAt: now,
+      updatedAt: now,
+    });
 
-    store.db
-      .prepare(
-        `INSERT INTO job_versions (id, job_id, version, script_body, script_sha256, change_note, created_by, created_at)
-         VALUES (?, ?, 1, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        `ver_${crypto.randomBytes(6).toString('hex')}`,
-        id,
-        scriptBody,
-        sha256Hex(scriptBody),
-        String(body.changeNote ?? 'Initial version'),
-        req.actor!.email,
-        now
-      );
+    await store.repos.jobs.insertJobVersion({
+      id: `ver_${crypto.randomBytes(6).toString('hex')}`,
+      jobId: id,
+      version: 1,
+      scriptBody,
+      scriptSha256: sha256Hex(scriptBody),
+      changeNote: String(body.changeNote ?? 'Initial version'),
+      createdBy: req.actor!.email,
+      createdAt: now,
+    });
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'JOB_CREATED',
@@ -310,11 +265,11 @@ export function registerJobsRunsAndDlqRoutes(
       ipAddress: req.ip,
     });
 
-    h.sendOk(req, res, executor.getJobById(id), undefined, 201);
+    h.sendOk(req, res, await executor.getJobById(id), undefined, 201);
   });
 
-  app.put('/api/v1/jobs/:jobId', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
-    const existing = executor.getJobById(routeParam(req, 'jobId'));
+  app.put('/api/v1/jobs/:jobId', h.authenticate, h.requirePermission('jobs:write'), async (req, res) => {
+    const existing = await executor.getJobById(routeParam(req, 'jobId'));
     if (!existing) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Job not found');
       return;
@@ -369,7 +324,7 @@ export function registerJobsRunsAndDlqRoutes(
     const networkMode: ContainerNetworkMode =
       body.networkMode !== undefined ? (body.networkMode === 'bridge' ? 'bridge' : 'none') : existing.networkMode;
     const allowedMountIds = Array.isArray(body.allowedMountIds)
-      ? executor.resolveAllowedMounts(body.allowedMountIds.map(String)).map((m) => m.id)
+      ? (await executor.resolveAllowedMounts(body.allowedMountIds.map(String))).map((m) => m.id)
       : existing.allowedMountIds;
     const targetAgentTag =
       body.targetAgentTag !== undefined
@@ -378,7 +333,7 @@ export function registerJobsRunsAndDlqRoutes(
           : null
         : existing.targetAgentTag;
 
-    const now = new Date().toISOString();
+    const now = new Date();
     const scriptChanged = scriptBody !== existing.scriptBody;
     const nextVersion = scriptChanged ? existing.currentVersion + 1 : existing.currentVersion;
     const status = body.status !== undefined ? String(body.status) : existing.status;
@@ -386,78 +341,61 @@ export function registerJobsRunsAndDlqRoutes(
     const misfireGraceSec = Math.min(86400, Math.max(15, Number(body.misfireGraceSec ?? existing.misfireGraceSec)));
     const holidayCalendar = body.holidayCalendar ?? existing.holidayCalendar;
     const blackoutWindows = body.blackoutWindows !== undefined ? body.blackoutWindows : existing.blackoutWindows;
-    const nextRunAt =
+    const nextRunIso =
       status === 'PAUSED'
         ? null
-        : (getNextCronRuns(cronExpression, 1, timezone, new Date(), { holidayCalendar, blackoutWindows })[0] ?? null);
+        : (getNextCronRuns(cronExpression, 1, timezone, now, { holidayCalendar, blackoutWindows })[0] ?? null);
 
-    store.db
-      .prepare(
-        `UPDATE jobs SET
-          name = ?, description = ?, tags_json = ?, runtime = ?, status = ?, cron_expression = ?,
-          timezone = ?, working_dir = ?, timeout_seconds = ?, max_retries = ?, retry_backoff_sec = ?,
-          concurrency_policy = ?, misfire_policy = ?, misfire_grace_sec = ?, holiday_calendar = ?, blackout_windows_json = ?,
-          expected_exit_code = ?, secret_keys_json = ?,
-          isolation_mode = ?, container_image = ?, memory_limit_mb = ?, cpu_limit = ?, network_mode = ?,
-          allowed_mount_ids_json = ?, target_agent_tag = ?,
-          current_version = ?, script_body = ?, http_url = ?, http_method = ?, http_headers_json = ?, next_run_at = ?, updated_at = ?
-         WHERE id = ?`
-      )
-      .run(
-        name,
-        body.description !== undefined ? String(body.description) : existing.description,
-        JSON.stringify(Array.isArray(body.tags) ? body.tags.map(String) : existing.tags),
-        runtime,
-        status,
-        cronExpression,
-        timezone,
-        body.workingDir !== undefined ? (body.workingDir ? String(body.workingDir) : null) : existing.workingDir,
-        Math.min(3600, Math.max(1, Number(body.timeoutSeconds ?? existing.timeoutSeconds))),
-        Math.min(10, Math.max(0, Number(body.maxRetries ?? existing.maxRetries))),
-        Math.min(300, Math.max(1, Number(body.retryBackoffSec ?? existing.retryBackoffSec))),
-        body.concurrencyPolicy ?? existing.concurrencyPolicy,
-        misfirePolicy,
-        misfireGraceSec,
-        holidayCalendar,
-        JSON.stringify(blackoutWindows),
-        body.expectedExitCode !== undefined ? Number(body.expectedExitCode) : existing.expectedExitCode,
-        JSON.stringify(Array.isArray(body.secretKeys) ? body.secretKeys.map(String) : existing.secretKeys),
-        isolationMode,
-        containerImage,
-        memoryLimitMb,
-        cpuLimit,
-        networkMode,
-        JSON.stringify(allowedMountIds),
-        targetAgentTag,
-        nextVersion,
-        scriptBody,
-        body.httpUrl !== undefined ? (body.httpUrl ? String(body.httpUrl) : null) : existing.httpUrl ?? null,
-        body.httpMethod !== undefined ? (body.httpMethod ? String(body.httpMethod) : null) : existing.httpMethod ?? null,
-        JSON.stringify(body.httpHeaders ?? existing.httpHeaders ?? {}),
-        nextRunAt,
-        now,
-        existing.id
-      );
+    await store.repos.jobs.updateJob(existing.id, {
+      name,
+      description: body.description !== undefined ? String(body.description) : existing.description,
+      tagsJson: JSON.stringify(Array.isArray(body.tags) ? body.tags.map(String) : existing.tags),
+      runtime,
+      status,
+      cronExpression,
+      timezone,
+      workingDir: body.workingDir !== undefined ? (body.workingDir ? String(body.workingDir) : null) : existing.workingDir,
+      timeoutSeconds: Math.min(3600, Math.max(1, Number(body.timeoutSeconds ?? existing.timeoutSeconds))),
+      maxRetries: Math.min(10, Math.max(0, Number(body.maxRetries ?? existing.maxRetries))),
+      retryBackoffSec: Math.min(300, Math.max(1, Number(body.retryBackoffSec ?? existing.retryBackoffSec))),
+      concurrencyPolicy: body.concurrencyPolicy ?? existing.concurrencyPolicy,
+      misfirePolicy,
+      misfireGraceSec,
+      holidayCalendar,
+      blackoutWindowsJson: JSON.stringify(blackoutWindows),
+      expectedExitCode: body.expectedExitCode !== undefined ? Number(body.expectedExitCode) : existing.expectedExitCode,
+      secretKeysJson: JSON.stringify(Array.isArray(body.secretKeys) ? body.secretKeys.map(String) : existing.secretKeys),
+      isolationMode,
+      containerImage,
+      memoryLimitMb,
+      cpuLimit,
+      networkMode,
+      allowedMountIdsJson: JSON.stringify(allowedMountIds),
+      targetAgentTag,
+      currentVersion: nextVersion,
+      scriptBody,
+      httpUrl: body.httpUrl !== undefined ? (body.httpUrl ? String(body.httpUrl) : null) : (existing.httpUrl ?? null),
+      httpMethod:
+        body.httpMethod !== undefined ? (body.httpMethod ? String(body.httpMethod) : null) : (existing.httpMethod ?? null),
+      httpHeadersJson: JSON.stringify(body.httpHeaders ?? existing.httpHeaders ?? {}),
+      nextRunAt: nextRunIso ? new Date(nextRunIso) : null,
+      updatedAt: now,
+    });
 
     if (scriptChanged) {
-      store.db
-        .prepare(
-          `INSERT INTO job_versions (id, job_id, version, script_body, script_sha256, change_note, created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          `ver_${crypto.randomBytes(6).toString('hex')}`,
-          existing.id,
-          nextVersion,
-          scriptBody,
-          sha256Hex(scriptBody),
-          String(body.changeNote ?? `Updated to v${nextVersion}`),
-          req.actor!.email,
-          now
-        );
+      await store.repos.jobs.insertJobVersion({
+        id: `ver_${crypto.randomBytes(6).toString('hex')}`,
+        jobId: existing.id,
+        version: nextVersion,
+        scriptBody,
+        scriptSha256: sha256Hex(scriptBody),
+        changeNote: String(body.changeNote ?? `Updated to v${nextVersion}`),
+        createdBy: req.actor!.email,
+        createdAt: now,
+      });
     }
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'JOB_UPDATED',
@@ -467,29 +405,31 @@ export function registerJobsRunsAndDlqRoutes(
       ipAddress: req.ip,
     });
 
-    h.sendOk(req, res, executor.getJobById(existing.id));
+    h.sendOk(req, res, await executor.getJobById(existing.id));
   });
 
-  app.post('/api/v1/jobs/:jobId/toggle', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
-    const job = executor.getJobById(routeParam(req, 'jobId'));
+  app.post('/api/v1/jobs/:jobId/toggle', h.authenticate, h.requirePermission('jobs:write'), async (req, res) => {
+    const job = await executor.getJobById(routeParam(req, 'jobId'));
     if (!job) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Job not found');
       return;
     }
     const nextStatus = job.status === 'PAUSED' ? 'ACTIVE' : 'PAUSED';
-    const nextRunAt =
+    const now = new Date();
+    const nextRunIso =
       nextStatus === 'ACTIVE'
-        ? (getNextCronRuns(job.cronExpression, 1, job.timezone, new Date(), {
+        ? (getNextCronRuns(job.cronExpression, 1, job.timezone, now, {
             holidayCalendar: job.holidayCalendar,
             blackoutWindows: job.blackoutWindows,
           })[0] ?? null)
         : null;
-    const now = new Date().toISOString();
-    store.db
-      .prepare('UPDATE jobs SET status = ?, next_run_at = ?, updated_at = ? WHERE id = ?')
-      .run(nextStatus, nextRunAt, now, job.id);
+    await store.repos.jobs.updateJob(job.id, {
+      status: nextStatus,
+      nextRunAt: nextRunIso ? new Date(nextRunIso) : null,
+      updatedAt: now,
+    });
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: nextStatus === 'PAUSED' ? 'JOB_PAUSED' : 'JOB_RESUMED',
@@ -497,92 +437,80 @@ export function registerJobsRunsAndDlqRoutes(
       resourceId: job.id,
       ipAddress: req.ip,
     });
-    h.sendOk(req, res, executor.getJobById(job.id));
+    h.sendOk(req, res, await executor.getJobById(job.id));
   });
 
-  app.post('/api/v1/jobs/:jobId/clone', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
-    const source = executor.getJobById(routeParam(req, 'jobId'));
+  app.post('/api/v1/jobs/:jobId/clone', h.authenticate, h.requirePermission('jobs:write'), async (req, res) => {
+    const source = await executor.getJobById(routeParam(req, 'jobId'));
     if (!source) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Job not found');
       return;
     }
     const id = crypto.randomUUID();
-    const now = new Date().toISOString();
+    const now = new Date();
     const newName = `${source.name} (Copy)`;
     const slug = `${slugify(source.slug)}-copy-${crypto.randomBytes(2).toString('hex')}`;
 
-    store.db
-      .prepare(
-        `INSERT INTO jobs (
-          id, name, slug, description, tags_json, runtime, status, cron_expression, timezone, working_dir,
-          timeout_seconds, max_retries, retry_backoff_sec, concurrency_policy, misfire_policy, misfire_grace_sec,
-          holiday_calendar, blackout_windows_json, expected_exit_code,
-          secret_keys_json, isolation_mode, container_image, memory_limit_mb, cpu_limit, network_mode,
-          allowed_mount_ids_json, target_agent_tag, current_version, script_body, http_url, http_method, http_headers_json,
-          next_run_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'PAUSED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, NULL, ?, ?)`
-      )
-      .run(
-        id,
-        newName,
-        slug,
-        source.description,
-        JSON.stringify(source.tags),
-        source.runtime,
-        source.cronExpression,
-        source.timezone,
-        source.workingDir,
-        source.timeoutSeconds,
-        source.maxRetries,
-        source.retryBackoffSec,
-        source.concurrencyPolicy,
-        source.misfirePolicy,
-        source.misfireGraceSec,
-        source.holidayCalendar,
-        JSON.stringify(source.blackoutWindows),
-        source.expectedExitCode,
-        JSON.stringify(source.secretKeys),
-        source.isolationMode,
-        source.containerImage,
-        source.memoryLimitMb,
-        source.cpuLimit,
-        source.networkMode,
-        JSON.stringify(source.allowedMountIds),
-        source.targetAgentTag,
-        source.scriptBody,
-        source.httpUrl ?? null,
-        source.httpMethod ?? null,
-        JSON.stringify(source.httpHeaders ?? {}),
-        now,
-        now
-      );
+    await store.repos.jobs.createJob({
+      id,
+      name: newName,
+      slug,
+      description: source.description,
+      tagsJson: JSON.stringify(source.tags),
+      runtime: source.runtime,
+      status: 'PAUSED',
+      cronExpression: source.cronExpression,
+      timezone: source.timezone,
+      workingDir: source.workingDir,
+      timeoutSeconds: source.timeoutSeconds,
+      maxRetries: source.maxRetries,
+      retryBackoffSec: source.retryBackoffSec,
+      concurrencyPolicy: source.concurrencyPolicy,
+      misfirePolicy: source.misfirePolicy,
+      misfireGraceSec: source.misfireGraceSec,
+      holidayCalendar: source.holidayCalendar,
+      blackoutWindowsJson: JSON.stringify(source.blackoutWindows),
+      expectedExitCode: source.expectedExitCode,
+      secretKeysJson: JSON.stringify(source.secretKeys),
+      isolationMode: source.isolationMode,
+      containerImage: source.containerImage,
+      memoryLimitMb: source.memoryLimitMb,
+      cpuLimit: source.cpuLimit,
+      networkMode: source.networkMode,
+      allowedMountIdsJson: JSON.stringify(source.allowedMountIds),
+      targetAgentTag: source.targetAgentTag,
+      currentVersion: 1,
+      scriptBody: source.scriptBody,
+      httpUrl: source.httpUrl ?? null,
+      httpMethod: source.httpMethod ?? null,
+      httpHeadersJson: JSON.stringify(source.httpHeaders ?? {}),
+      nextRunAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
 
-    store.db
-      .prepare(
-        `INSERT INTO job_versions (id, job_id, version, script_body, script_sha256, change_note, created_by, created_at)
-         VALUES (?, ?, 1, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        `ver_${crypto.randomBytes(6).toString('hex')}`,
-        id,
-        source.scriptBody,
-        sha256Hex(source.scriptBody),
-        `Cloned from ${source.slug} v${source.currentVersion}`,
-        req.actor!.email,
-        now
-      );
+    await store.repos.jobs.insertJobVersion({
+      id: `ver_${crypto.randomBytes(6).toString('hex')}`,
+      jobId: id,
+      version: 1,
+      scriptBody: source.scriptBody,
+      scriptSha256: sha256Hex(source.scriptBody),
+      changeNote: `Cloned from ${source.slug} v${source.currentVersion}`,
+      createdBy: req.actor!.email,
+      createdAt: now,
+    });
 
-    h.sendOk(req, res, executor.getJobById(id), undefined, 201);
+    h.sendOk(req, res, await executor.getJobById(id), undefined, 201);
   });
 
-  app.delete('/api/v1/jobs/:jobId', h.authenticate, h.requirePermission('jobs:delete'), (req, res) => {
-    const job = executor.getJobById(routeParam(req, 'jobId'));
+  app.delete('/api/v1/jobs/:jobId', h.authenticate, h.requirePermission('jobs:delete'), async (req, res) => {
+    const job = await executor.getJobById(routeParam(req, 'jobId'));
     if (!job) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Job not found');
       return;
     }
-    store.db.prepare('DELETE FROM jobs WHERE id = ?').run(job.id);
-    store.appendAudit({
+    await store.repos.jobs.deleteJob(job.id);
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'JOB_DELETED',
@@ -594,67 +522,60 @@ export function registerJobsRunsAndDlqRoutes(
     h.sendOk(req, res, { deleted: true, id: job.id });
   });
 
-  app.get('/api/v1/jobs/:jobId/versions', h.authenticate, h.requirePermission('jobs:read'), (req, res) => {
-    const rows = store.db
-      .prepare('SELECT * FROM job_versions WHERE job_id = ? ORDER BY version DESC')
-      .all(routeParam(req, 'jobId')) as Array<Record<string, unknown>>;
+  app.get('/api/v1/jobs/:jobId/versions', h.authenticate, h.requirePermission('jobs:read'), async (req, res) => {
+    const rows = await store.repos.jobs.listJobVersions(routeParam(req, 'jobId'));
     h.sendOk(
       req,
       res,
       rows.map((r) => ({
-        id: String(r.id),
-        jobId: String(r.job_id),
-        version: Number(r.version),
-        scriptBody: String(r.script_body),
-        scriptSha256: String(r.script_sha256),
-        changeNote: String(r.change_note),
-        createdBy: String(r.created_by),
-        createdAt: String(r.created_at),
+        id: r.id,
+        jobId: r.jobId,
+        version: r.version,
+        scriptBody: r.scriptBody,
+        scriptSha256: r.scriptSha256,
+        changeNote: r.changeNote,
+        createdBy: r.createdBy,
+        createdAt: r.createdAt,
       }))
     );
   });
 
-  app.post('/api/v1/jobs/:jobId/rollback', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
+  app.post('/api/v1/jobs/:jobId/rollback', h.authenticate, h.requirePermission('jobs:write'), async (req, res) => {
     const parsed = validateWithZod(jobRollbackSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
     const targetVersion = parsed.data.version;
-    const job = executor.getJobById(routeParam(req, 'jobId'));
+    const job = await executor.getJobById(routeParam(req, 'jobId'));
     if (!job) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Job not found');
       return;
     }
-    const ver = store.db
-      .prepare('SELECT script_body FROM job_versions WHERE job_id = ? AND version = ?')
-      .get(job.id, targetVersion) as { script_body: string } | undefined;
+    const ver = await store.repos.jobs.getJobVersion(job.id, targetVersion);
     if (!ver) {
       h.sendErr(req, res, 404, 'VERSION_NOT_FOUND', `Version v${targetVersion} not found`);
       return;
     }
     const newVersion = job.currentVersion + 1;
-    const now = new Date().toISOString();
-    store.db
-      .prepare('UPDATE jobs SET script_body = ?, current_version = ?, updated_at = ? WHERE id = ?')
-      .run(ver.script_body, newVersion, now, job.id);
-    store.db
-      .prepare(
-        `INSERT INTO job_versions (id, job_id, version, script_body, script_sha256, change_note, created_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        `ver_${crypto.randomBytes(6).toString('hex')}`,
-        job.id,
-        newVersion,
-        ver.script_body,
-        sha256Hex(ver.script_body),
-        `Rollback to v${targetVersion}`,
-        req.actor!.email,
-        now
-      );
+    const now = new Date();
+    await store.repos.jobs.updateJob(job.id, {
+      scriptBody: ver.scriptBody,
+      currentVersion: newVersion,
+      updatedAt: now,
+    });
+    await store.repos.jobs.insertJobVersion({
+      id: `ver_${crypto.randomBytes(6).toString('hex')}`,
+      jobId: job.id,
+      version: newVersion,
+      scriptBody: ver.scriptBody,
+      scriptSha256: sha256Hex(ver.scriptBody),
+      changeNote: `Rollback to v${targetVersion}`,
+      createdBy: req.actor!.email,
+      createdAt: now,
+    });
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'JOB_ROLLBACK',
@@ -663,7 +584,7 @@ export function registerJobsRunsAndDlqRoutes(
       details: { fromVersion: job.currentVersion, restoredFrom: targetVersion, newVersion },
       ipAddress: req.ip,
     });
-    h.sendOk(req, res, executor.getJobById(job.id));
+    h.sendOk(req, res, await executor.getJobById(job.id));
   });
 
   app.post('/api/v1/jobs/:jobId/run', h.authenticate, h.requirePermission('jobs:run'), async (req, res) => {
@@ -684,7 +605,7 @@ export function registerJobsRunsAndDlqRoutes(
         parentSpanId: req.traceContext?.spanId,
         actorEmail: req.actor!.email,
       });
-      store.appendAudit({
+      await store.appendAudit({
         actorId: req.actor!.id,
         actorEmail: req.actor!.email,
         action: run.dryRun ? 'JOB_DRY_RUN' : 'JOB_TRIGGERED',
@@ -753,44 +674,55 @@ export function registerJobsRunsAndDlqRoutes(
     });
   });
 
-  const buildEnrichedLocks = () => {
-    const rawLocks = executor.getActiveLocks();
-    return rawLocks.map((lock) => {
-      const job = store.db
-        .prepare('SELECT name, concurrency_policy FROM jobs WHERE id = ?')
-        .get(lock.jobId) as { name: string; concurrency_policy: string } | undefined;
-      const run = store.db
-        .prepare('SELECT started_at FROM job_runs WHERE id = ?')
-        .get(lock.runId) as { started_at: string | null } | undefined;
-      return {
-        ...lock,
-        jobName: job?.name ?? lock.jobId,
-        concurrencyPolicy: job?.concurrency_policy ?? 'FORBID_OVERLAP',
-        startedAt: run?.started_at ?? null,
-      };
-    });
+  const buildEnrichedLocks = async () => {
+    const [distributedLocks] = await Promise.all([store.repos.jobs.listActiveJobLocks()]);
+    const lockMap = new Map<string, { jobId: string; runId: string }>();
+    for (const l of distributedLocks) {
+      lockMap.set(l.jobId, { jobId: l.jobId, runId: l.runId });
+    }
+    for (const l of executor.getActiveLocks()) {
+      lockMap.set(l.jobId, l);
+    }
+
+    return Promise.all(
+      Array.from(lockMap.values()).map(async (lock) => {
+        const [job, run] = await Promise.all([
+          store.repos.jobs.getJobById(lock.jobId),
+          store.repos.jobs.getRunById(lock.runId),
+        ]);
+        return {
+          ...lock,
+          jobName: job?.name ?? lock.jobId,
+          concurrencyPolicy: job?.concurrencyPolicy ?? 'FORBID_OVERLAP',
+          startedAt: run?.startedAt ?? null,
+        };
+      })
+    );
   };
 
-  app.get('/api/v1/scheduler/state', h.authenticate, h.requirePermission('jobs:read'), (req, res) => {
-    const settings = store.getSetting<{ enabled: boolean; pollIntervalSec: number }>('scheduler', {
-      enabled: true,
-      pollIntervalSec: 10,
-    });
+  app.get('/api/v1/scheduler/state', h.authenticate, h.requirePermission('jobs:read'), async (req, res) => {
+    const [settings, activeLocks] = await Promise.all([
+      store.getSetting<{ enabled: boolean; pollIntervalSec: number }>('scheduler', {
+        enabled: true,
+        pollIntervalSec: 10,
+      }),
+      buildEnrichedLocks(),
+    ]);
     h.sendOk(req, res, {
       ...settings,
-      activeLocks: buildEnrichedLocks(),
+      activeLocks,
     });
   });
 
-  app.put('/api/v1/scheduler/state', h.authenticate, h.requirePermission('jobs:write'), (req, res) => {
+  app.put('/api/v1/scheduler/state', h.authenticate, h.requirePermission('jobs:write'), async (req, res) => {
     const parsed = validateWithZod(schedulerStateSchema, req.body ?? {});
     if (!parsed.ok) {
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
     const { enabled, pollIntervalSec } = parsed.data;
-    store.setSetting('scheduler', { enabled, pollIntervalSec });
-    store.appendAudit({
+    await store.setSetting('scheduler', { enabled, pollIntervalSec });
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: enabled ? 'SCHEDULER_ENABLED' : 'SCHEDULER_PAUSED',
@@ -799,7 +731,7 @@ export function registerJobsRunsAndDlqRoutes(
       details: { enabled, pollIntervalSec },
       ipAddress: req.ip,
     });
-    h.sendOk(req, res, { enabled, pollIntervalSec, activeLocks: buildEnrichedLocks() });
+    h.sendOk(req, res, { enabled, pollIntervalSec, activeLocks: await buildEnrichedLocks() });
   });
 
   // ==================== RUNS & LIVE LOGS (SSE) ====================
@@ -811,19 +743,25 @@ export function registerJobsRunsAndDlqRoutes(
       const page = Math.max(1, Number(req.query.page ?? 1) || 1);
       const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize ?? req.query.limit ?? 50) || 50));
 
-      const paged = await store.repository.queryRunsPaginated({
+      const paged = await store.repos.jobs.listRunsPaginated({
         status: status && status !== 'ALL' ? status : undefined,
         jobId: jobId || undefined,
         search: search || undefined,
-        page,
-        pageSize,
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
       });
-      h.sendOk(req, res, paged.items.map(mapRunRow), {
-        page: paged.page,
-        pageSize: paged.pageSize,
-        total: paged.total,
-        totalPages: paged.totalPages,
-      });
+      const totalPages = Math.max(1, Math.ceil(paged.total / pageSize));
+      h.sendOk(
+        req,
+        res,
+        paged.items.map(mapRunRow),
+        {
+          page,
+          pageSize,
+          total: paged.total,
+          totalPages,
+        }
+      );
     } catch (err) {
       h.sendErr(req, res, 500, 'RUNS_QUERY_FAILED', err instanceof Error ? err.message : 'Failed to query runs');
     }
@@ -831,7 +769,7 @@ export function registerJobsRunsAndDlqRoutes(
 
   app.get('/api/v1/runs/:runId/logs', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
     try {
-      const run = executor.getRunById(routeParam(req, 'runId'));
+      const run = await executor.getRunById(routeParam(req, 'runId'));
       if (!run) {
         h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
         return;
@@ -860,13 +798,11 @@ export function registerJobsRunsAndDlqRoutes(
         }
       }
 
-      const logs = store.db
-        .prepare('SELECT id, run_id, ts, stream, line FROM job_run_logs WHERE run_id = ? ORDER BY id ASC')
-        .all(run.id) as Array<{ id: number; run_id: string; ts: string; stream: 'stdout' | 'stderr' | 'system'; line: string }>;
+      const logs = await store.repos.jobs.listRunLogs(run.id);
       h.sendOk(req, res, {
         run,
         source: run.logStorageBackend === 'garage' ? 'db_tail' : 'db',
-        logs: logs.map((l) => ({ id: l.id, runId: l.run_id, ts: l.ts, stream: l.stream, line: l.line })),
+        logs,
       });
     } catch (err) {
       h.sendErr(req, res, 500, 'RUN_LOGS_FAILED', err instanceof Error ? err.message : 'Failed to load run logs');
@@ -874,7 +810,7 @@ export function registerJobsRunsAndDlqRoutes(
   });
 
   app.get('/api/v1/runs/:runId/stream', h.authenticate, h.requirePermission('runs:read'), async (req, res) => {
-    const run = executor.getRunById(routeParam(req, 'runId'));
+    const run = await executor.getRunById(routeParam(req, 'runId'));
     if (!run) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Run not found');
       return;
@@ -887,16 +823,12 @@ export function registerJobsRunsAndDlqRoutes(
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    const existing = store.db
-      .prepare('SELECT id, run_id, ts, stream, line FROM job_run_logs WHERE run_id = ? ORDER BY id ASC')
-      .all(run.id) as Array<{ id: number; run_id: string; ts: string; stream: string; line: string }>;
+    const existing = await store.repos.jobs.listRunLogs(run.id);
 
     let lastSentId = 0;
     for (const row of existing) {
       lastSentId = row.id;
-      res.write(
-        `event: log\ndata: ${JSON.stringify({ id: row.id, runId: row.run_id, ts: row.ts, stream: row.stream, line: row.line })}\n\n`
-      );
+      res.write(`event: log\ndata: ${JSON.stringify(row)}\n\n`);
     }
 
     res.write(
@@ -941,13 +873,13 @@ export function registerJobsRunsAndDlqRoutes(
     req.on('close', cleanup);
   });
 
-  app.post('/api/v1/runs/:runId/kill', h.authenticate, h.requirePermission('runs:kill'), (req, res) => {
-    const killed = executor.killRun(routeParam(req, 'runId'));
+  app.post('/api/v1/runs/:runId/kill', h.authenticate, h.requirePermission('runs:kill'), async (req, res) => {
+    const killed = await executor.killRun(routeParam(req, 'runId'));
     if (!killed) {
       h.sendErr(req, res, 404, 'RUN_NOT_ACTIVE', 'Run is not currently active');
       return;
     }
-    store.appendAudit({
+    await store.appendAudit({
       actorId: req.actor!.id,
       actorEmail: req.actor!.email,
       action: 'RUN_KILLED',
@@ -959,30 +891,23 @@ export function registerJobsRunsAndDlqRoutes(
   });
 
   // ==================== DLQ & REPLAY ====================
-  app.get('/api/v1/dlq', h.authenticate, h.requirePermission('dlq:read'), (req, res) => {
-    const rows = store.db
-      .prepare(
-        `SELECT d.*, j.name as job_name
-         FROM job_dlq d JOIN jobs j ON j.id = d.job_id
-         ORDER BY d.replayed ASC, d.created_at DESC`
-      )
-      .all() as Array<Record<string, unknown>>;
-
+  app.get('/api/v1/dlq', h.authenticate, h.requirePermission('dlq:read'), async (req, res) => {
+    const rows = await store.repos.jobs.listDlq(true);
     h.sendOk(
       req,
       res,
       rows.map((r) => ({
-        id: String(r.id),
-        runId: String(r.run_id),
-        jobId: String(r.job_id),
-        jobName: String(r.job_name),
-        exitCode: r.exit_code === null ? null : Number(r.exit_code),
-        errorCode: String(r.error_code),
-        errorSummary: String(r.error_summary),
-        envOverrides: JSON.parse(String(r.env_overrides_json ?? '{}')),
+        id: r.id,
+        runId: r.runId,
+        jobId: r.jobId,
+        jobName: r.jobName,
+        exitCode: r.exitCode,
+        errorCode: r.errorCode,
+        errorSummary: r.errorSummary,
+        envOverrides: JSON.parse(r.envOverridesJson || '{}'),
         replayed: Boolean(r.replayed),
-        replayedRunId: r.replayed_run_id ? String(r.replayed_run_id) : null,
-        createdAt: String(r.created_at),
+        replayedRunId: r.replayedRunId ?? null,
+        createdAt: r.createdAt,
       }))
     );
   });
@@ -993,22 +918,19 @@ export function registerJobsRunsAndDlqRoutes(
       h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
       return;
     }
-    const row = store.db
-      .prepare('SELECT id, job_id, env_overrides_json FROM job_dlq WHERE id = ?')
-      .get(routeParam(req, 'dlqId')) as { id: string; job_id: string; env_overrides_json: string } | undefined;
-
+    const row = await store.repos.jobs.getDlqById(routeParam(req, 'dlqId'));
     if (!row) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'DLQ entry not found');
       return;
     }
 
     const mergedOverrides = {
-      ...(JSON.parse(row.env_overrides_json || '{}') as Record<string, string>),
+      ...(JSON.parse(row.envOverridesJson || '{}') as Record<string, string>),
       ...(parsed.data.envOverrides ?? {}),
     };
 
     try {
-      const run = await executor.triggerJob(row.job_id, {
+      const run = await executor.triggerJob(row.jobId, {
         trigger: 'REPLAY',
         envOverrides: mergedOverrides,
         dlqId: row.id,
@@ -1016,13 +938,13 @@ export function registerJobsRunsAndDlqRoutes(
         parentSpanId: req.traceContext?.spanId,
         actorEmail: req.actor!.email,
       });
-      store.appendAudit({
+      await store.appendAudit({
         actorId: req.actor!.id,
         actorEmail: req.actor!.email,
         action: 'DLQ_REPLAYED',
         resourceType: 'dlq',
         resourceId: row.id,
-        details: { newRunId: run.id, jobId: row.job_id },
+        details: { newRunId: run.id, jobId: row.jobId },
         ipAddress: req.ip,
       });
       h.sendOk(req, res, run, undefined, 202);
@@ -1040,14 +962,12 @@ export function registerJobsRunsAndDlqRoutes(
     const ids = parsed.data.ids;
     const results: Array<{ dlqId: string; runId?: string; error?: string }> = [];
     for (const id of ids) {
-      const row = store.db
-        .prepare('SELECT id, job_id, env_overrides_json FROM job_dlq WHERE id = ? AND replayed = 0')
-        .get(id) as { id: string; job_id: string; env_overrides_json: string } | undefined;
-      if (!row) continue;
+      const row = await store.repos.jobs.getDlqById(id);
+      if (!row || row.replayed) continue;
       try {
-        const run = await executor.triggerJob(row.job_id, {
+        const run = await executor.triggerJob(row.jobId, {
           trigger: 'REPLAY',
-          envOverrides: JSON.parse(row.env_overrides_json || '{}'),
+          envOverrides: JSON.parse(row.envOverridesJson || '{}'),
           dlqId: row.id,
           traceId: req.traceContext?.traceId,
           parentSpanId: req.traceContext?.spanId,

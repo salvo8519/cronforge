@@ -13,7 +13,7 @@ CronForge provides a **bilingual (`EN` / `IT`) Scalar OpenAPI 3.1 Explorer** wit
 
 | Verification Scenario | Endpoint | What It Shows |
 |---|---|---|
-| **1. System Readiness (No Auth)** | `GET /api/v1/health` | Confirms Control Plane health, SQLite/PostgreSQL dialect, Rust/Node backend, HA leader lease, and uptime. |
+| **1. System Readiness (No Auth)** | `GET /api/v1/health` | Confirms Control Plane health, PostgreSQL 18 dialect (PGlite / HA), Rust/Node backend, HA leader lease, and uptime. |
 | **2. 1-Click Demo Auth** | `POST /api/v1/auth/demo-login` | Send `{ "role": "platform_admin" }` to receive a live `sessionToken` for Scalar's `BearerApiKey` auth. |
 | **3. Overall Automation KPIs** | `GET /api/v1/dashboard/summary` | Active jobs, 24h execution count & success rate, currently running executions, open DLQ failures, upcoming schedules. |
 | **4. If, When & How Jobs Executed** | `GET /api/v1/runs` | Paginated execution history with `status`, `startedAt`, `finishedAt`, `durationMs`, `exitCode`, `triggerType`, `attempt`, `jobRuntime`, and remote `agentId`. |

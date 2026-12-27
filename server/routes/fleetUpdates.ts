@@ -8,8 +8,8 @@ import {
   agentMtlsPolicySchema,
   agentUpdateStatusSchema,
   releaseManifestSchema,
-  validateWithZod,
   routeParam,
+  validateWithZod,
 } from '../validation.js';
 import type { RouteHelpers } from './asyncConnectorsDag.js';
 
@@ -18,7 +18,7 @@ export function registerFleetUpdateRoutes(
   deps: {
     store: ControlPlaneDb;
     agentTransport: AgentTransportManager;
-    authenticateAgent: (req: Request, res: Response, next: NextFunction) => void;
+    authenticateAgent: (req: Request, res: Response, next: NextFunction) => void | Promise<void>;
   },
   h: RouteHelpers
 ): void {
@@ -29,20 +29,20 @@ export function registerFleetUpdateRoutes(
     '/api/v1/security/agents/:agentId',
     h.authenticate,
     h.requirePermission('security:write'),
-    (req, res) => {
+    async (req, res) => {
       const parsed = validateWithZod(agentConfigPatchSchema, req.body ?? {});
       if (!parsed.ok) {
         h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
         return;
       }
 
-      const updated = agentTransport.updateAgentConfig(routeParam(req, 'agentId'), parsed.data);
+      const updated = await agentTransport.updateAgentConfig(routeParam(req, 'agentId'), parsed.data);
       if (!updated) {
         h.sendErr(req, res, 404, 'NOT_FOUND', 'Remote agent not found');
         return;
       }
 
-      store.appendAudit({
+      await store.appendAudit({
         actorId: req.actor!.id,
         actorEmail: req.actor!.email,
         action: 'REMOTE_AGENT_CONFIG_UPDATED',
@@ -63,8 +63,8 @@ export function registerFleetUpdateRoutes(
     '/api/v1/security/agent-releases',
     h.authenticate,
     h.requirePermission('security:read'),
-    (req, res) => {
-      h.sendOk(req, res, agentTransport.listReleaseManifests());
+    async (req, res) => {
+      h.sendOk(req, res, await agentTransport.listReleaseManifests());
     }
   );
 
@@ -88,7 +88,7 @@ export function registerFleetUpdateRoutes(
             throw urlErr;
           }
         }
-        const manifest = agentTransport.publishReleaseManifest({
+        const manifest = await agentTransport.publishReleaseManifest({
           version: parsed.data.version,
           platform: parsed.data.platform,
           arch: parsed.data.arch,
@@ -99,7 +99,7 @@ export function registerFleetUpdateRoutes(
           createdBy: req.actor!.email,
         });
 
-        store.appendAudit({
+        await store.appendAudit({
           actorId: req.actor!.id,
           actorEmail: req.actor!.email,
           action: 'AGENT_RELEASE_PUBLISHED',
@@ -126,8 +126,8 @@ export function registerFleetUpdateRoutes(
     '/api/v1/security/agent-signing-key',
     h.authenticate,
     h.requirePermission('security:read'),
-    (req, res) => {
-      h.sendOk(req, res, agentTransport.ed25519.getPublicKeyInfo());
+    async (req, res) => {
+      h.sendOk(req, res, await agentTransport.ed25519.getPublicKeyInfo());
     }
   );
 
@@ -135,10 +135,10 @@ export function registerFleetUpdateRoutes(
     '/api/v1/security/agent-signing-key/rotate',
     h.authenticate,
     h.requirePermission('security:write'),
-    (req, res) => {
+    async (req, res) => {
       try {
-        const nextKey = agentTransport.ed25519.rotateKeypair();
-        store.appendAudit({
+        const nextKey = await agentTransport.ed25519.rotateKeypair();
+        await store.appendAudit({
           actorId: req.actor!.id,
           actorEmail: req.actor!.email,
           action: 'AGENT_ED25519_KEY_ROTATED',
@@ -158,8 +158,8 @@ export function registerFleetUpdateRoutes(
     '/api/v1/security/agent-mtls',
     h.authenticate,
     h.requirePermission('security:read'),
-    (req, res) => {
-      h.sendOk(req, res, agentTransport.getMtlsPolicy());
+    async (req, res) => {
+      h.sendOk(req, res, await agentTransport.getMtlsPolicy());
     }
   );
 
@@ -167,14 +167,14 @@ export function registerFleetUpdateRoutes(
     '/api/v1/security/agent-mtls',
     h.authenticate,
     h.requirePermission('security:write'),
-    (req, res) => {
+    async (req, res) => {
       const parsed = validateWithZod(agentMtlsPolicySchema, req.body ?? {});
       if (!parsed.ok) {
         h.sendErr(req, res, 400, 'VALIDATION_ERROR', parsed.message, parsed.issues);
         return;
       }
-      const updated = agentTransport.updateMtlsPolicy(parsed.data);
-      store.appendAudit({
+      const updated = await agentTransport.updateMtlsPolicy(parsed.data);
+      await store.appendAudit({
         actorId: req.actor!.id,
         actorEmail: req.actor!.email,
         action: 'AGENT_MTLS_POLICY_UPDATED',
@@ -192,15 +192,17 @@ export function registerFleetUpdateRoutes(
   );
 
   // ==================== AGENT-AUTHENTICATED SIGNED UPDATE VERIFICATION ====================
-  app.get('/api/v1/agents/releases/:manifestId/verify', authenticateAgent, (req, res) => {
-    const manifests = agentTransport.listReleaseManifests();
+  app.get('/api/v1/agents/releases/:manifestId/verify', authenticateAgent, async (req, res) => {
+    const manifests = await agentTransport.listReleaseManifests();
     const found = manifests.find((m) => m.id === routeParam(req, 'manifestId'));
     if (!found) {
       h.sendErr(req, res, 404, 'NOT_FOUND', 'Release manifest not found');
       return;
     }
-    const valid = agentTransport.verifyReleaseManifestSignature(found);
-    const keyInfo = agentTransport.ed25519.getPublicKeyInfo();
+    const [valid, keyInfo] = await Promise.all([
+      agentTransport.verifyReleaseManifestSignature(found),
+      agentTransport.ed25519.getPublicKeyInfo(),
+    ]);
     h.sendOk(req, res, {
       id: found.id,
       version: found.version,
@@ -212,7 +214,7 @@ export function registerFleetUpdateRoutes(
     });
   });
 
-  app.post('/api/v1/agents/update-status', authenticateAgent, (req, res) => {
+  app.post('/api/v1/agents/update-status', authenticateAgent, async (req, res) => {
     const agent = (req as Request & { remoteAgent?: RemoteAgentRecord }).remoteAgent!;
     const parsed = validateWithZod(agentUpdateStatusSchema, req.body ?? {});
     if (!parsed.ok) {
@@ -221,14 +223,15 @@ export function registerFleetUpdateRoutes(
     }
 
     if (parsed.data.runnerVersion) {
-      store.db
-        .prepare('UPDATE remote_agents SET runner_version = ?, update_status = ? WHERE id = ?')
-        .run(parsed.data.runnerVersion, parsed.data.updateStatus, agent.id);
+      await store.repos.operations.updateRemoteAgent(agent.id, {
+        runnerVersion: parsed.data.runnerVersion,
+        updateStatus: parsed.data.updateStatus,
+      });
     } else {
-      agentTransport.updateAgentConfig(agent.id, { updateStatus: parsed.data.updateStatus });
+      await agentTransport.updateAgentConfig(agent.id, { updateStatus: parsed.data.updateStatus });
     }
 
-    store.appendAudit({
+    await store.appendAudit({
       actorId: agent.id,
       actorEmail: `agent:${agent.name}`,
       action: 'REMOTE_AGENT_UPDATE_STATUS',

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { TarArchive, ZipArchive } from 'archiver';
 import nodemailer from 'nodemailer';
 import SftpClient from 'ssh2-sftp-client';
+import { logger } from './logger.js';
 import { assertNoCloudMetadataHostAsync, isCloudMetadataIp } from './security.js';
 import type { JobRuntime, RunStatus } from './types.js';
 
@@ -811,7 +812,9 @@ async function runNativeSftp(cfg: NativeSftpConfig, ctx: NativeExecutionContext)
     if (observedFingerprint) ctx.emitXcom?.('sftp_host_fingerprint', observedFingerprint);
     return { status: 'SUCCESS', exitCode: 0, errorMessage: null };
   } finally {
-    await sftp.end().catch(() => {});
+    await sftp.end().catch((err) => {
+      logger.debug({ err }, 'Best-effort SFTP disconnect after native_sftp run failed');
+    });
   }
 }
 
@@ -910,7 +913,9 @@ async function runNativeEmail(cfg: NativeEmailConfig, ctx: NativeExecutionContex
     return { status: 'SUCCESS', exitCode: 0, errorMessage: null };
   } finally {
     if (tempZipPath) {
-      await fsp.rm(tempZipPath, { force: true }).catch(() => {});
+      await fsp.rm(tempZipPath, { force: true }).catch((err) => {
+        logger.debug({ err, tempZipPath }, 'Best-effort cleanup of temporary email archive failed');
+      });
     }
   }
 }
@@ -1049,7 +1054,9 @@ export async function testConnectorConnection(params: {
           },
         };
       } finally {
-        await sftp.end().catch(() => {});
+        await sftp.end().catch((err) => {
+          logger.debug({ err }, 'Best-effort SFTP disconnect after connector probe failed');
+        });
       }
     }
 

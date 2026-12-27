@@ -85,7 +85,7 @@
 | `GET` | `/api/v1/security/agents` | `jobs:read` | `server/routes/agentProtocolRoutes.ts` |
 | `DELETE` | `/api/v1/security/agents/:agentId` | `security:write` | `server/routes/agentProtocolRoutes.ts` |
 | `PATCH` | `/api/v1/security/agents/:agentId` | `public / custom` | `server/routes/fleetUpdates.ts` |
-| `POST` | `/api/v1/security/agents/enrollment-tokens` | `security:write` | `server/routes/agentProtocolRoutes.ts` |
+| `POST` | `/api/v1/security/agents/enrollment-tokens` | `public / custom` | `server/routes/agentProtocolRoutes.ts` |
 | `POST` | `/api/v1/security/backups` | `security:write` | `server/routes/securityAdminRoutes.ts` |
 | `POST` | `/api/v1/security/backups/:backupId/restore` | `public / custom` | `server/routes/governanceHa.ts` |
 | `POST` | `/api/v1/security/backups/:backupId/verify` | `security:read` | `server/routes/securityAdminRoutes.ts` |

@@ -18,7 +18,7 @@ flowchart TB
   end
 
   subgraph Data["Persistenza, Segreti e Storage"]
-    DB[("Layer DB Dual-Dialect<br/>SQLite WAL (Default) / PostgreSQL 16 HA")]
+    DB[("Dialetto Unico PostgreSQL 18<br/>PGlite 0.5.17 (Locale) / PostgreSQL 18 HA (cf_app)")]
     KMS["Vault e KMS Envelope<br/>AES-256-GCM + Rotazione HKDF-SHA256"]
     S3[("Deuxfleurs Garage S3<br/>Offload Log e XCom via SigV4")]
   end
@@ -58,7 +58,7 @@ flowchart TB
 |---|---|---|
 | **Bootstrap Control Plane** | `server/platform.ts` | Avvio per ruolo (`api`, `scheduler`, `worker`, `all`), header di sicurezza, enforcement sessioni/CSRF, shutdown controllato e montaggio router modulari. |
 | **Router di Dominio** | `server/routes/*.ts` | Router dedicati per Jobs & Runs, DAG & XCom, Vault & KMS, Remote Agent, Sicurezza/Audit/Backup, Cluster HA e Osservabilità. |
-| **Persistenza Dual-Dialect** | `server/db.ts`, `server/migrations.ts`, `server/pgAdapter.ts` | Layer unificato per **SQLite WAL** e **PostgreSQL 16** con migrazioni versionate e verificate via checksum SHA-256. |
+| **Persistenza PostgreSQL 18** | `server/db/schema/*`, `server/db/migrations/*`, `server/db/repositories/*` | Layer dati unificato Drizzle ORM (`pg-core`) su **PGlite 0.5.17** (PG 18.7) in locale e **PostgreSQL 18** in HA, con migrazioni SHA-256 protette da advisory lock e ruolo runtime `cf_app` a privilegi minimi. |
 | **Motore di Esecuzione** | `server/executor.ts`, `server/nativeConnectors.ts` | Esecutore multi-runtime, policy di concorrenza (`FORBID_OVERLAP`, `ALLOW`, `REPLACE`), gestione timeout, protezione redirect e connettori nativi zero-shell (`SFTP`, `SMTP`, `ZIP/TAR.GZ`). |
 | **Offload e Bus High-Scale** | `server/jetstream.ts`, `server/garageStorage.ts`, `server/logBatcher.ts` | Dispatch persistente su NATS JetStream e fan-out SSE multi-pod, offload S3 SigV4 verso Deuxfleurs Garage e ingestione batch dei log (`RunLogBatcher`). |
 | **OpenAPI Bilingue e Scalar** | `server/openapi.ts` | Generatore programmatico bilingue (`EN`/`IT`) OpenAPI 3.1 e renderer Dark Enterprise Scalar servito live su `/api/docs` ed esportato staticamente nel portale di documentazione. |
@@ -68,7 +68,7 @@ flowchart TB
 ```mermaid
 sequenceDiagram
   participant S as Scheduler HA (Leader)
-  participant DB as SQLite WAL / PostgreSQL 16
+  participant DB as PostgreSQL 18 (PGlite / Server)
   participant B as Executor Locale / NATS JetStream
   participant W as Worker / Remote Agent (Rust Runner)
   participant L as RunLogBatcher e Garage S3
@@ -92,11 +92,11 @@ Il comando standard `child_process.kill()` di Node.js lascia spesso processi fig
 
 ## Benchmark Ingegneristici Verificati
 
-La suite automatizzata (`npm test` — 32 suite tra unit, integrazione, chaos, carico e PoC di sicurezza) valida i requisiti non funzionali principali:
+La suite automatizzata (`npm test` e `npm run test:e2e`) valida i requisiti non funzionali principali:
 
-- **Throughput Sostenuto**: Oltre **3.000+ job/min** di dispatch con latenza P50 inferiore a 100ms.
+- **Zero Split-Brain Multi-Replica HA**: dimostra che repliche API e Scheduler separate condividono job, sessioni, chiavi KMS, leader lease e audit log su PostgreSQL 18.
 - **Ingestione Log Senza Perdite**: `RunLogBatcher` assorbe flussi `stdout/stderr` intensi multi-worker senza lock contention sul database né righe perse.
-- **Failover HA e Recovery da Crash**: Test di chaos verificano il failover del leader lease, il recupero automatico dei lease di Remote Agent caduti a metà esecuzione e il blocco rigoroso `FORBID_OVERLAP` sotto burst concorrenti.
+- **Failover HA e Recovery da Crash**: test di chaos verificano il failover del leader lease PostgreSQL 18, il recupero automatico dei lease di Remote Agent caduti a metà esecuzione e il blocco rigoroso `FORBID_OVERLAP` sotto burst concorrenti.
 
 ## Reference Auto-Generate Correlate
 
